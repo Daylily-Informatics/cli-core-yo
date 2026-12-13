@@ -29,7 +29,7 @@ def _is_macos() -> bool:
 
 
 def resolve_paths(xdg_spec: XdgSpec) -> XdgPaths:
-    """Resolve XDG directories for the given app, creating them if needed.
+    """Resolve XDG directories without creating them.
 
     Rules (§6.4):
     - Config: XDG_CONFIG_HOME or ~/.config
@@ -70,9 +70,5 @@ def resolve_paths(xdg_spec: XdgSpec) -> XdgPaths:
     else:
         cache_base = home / ".cache"
     cache_dir = cache_base / xdg_spec.app_dir_name
-
-    # Create directories (§6.4: parents=True, exist_ok=True)
-    for d in (config_dir, data_dir, state_dir, cache_dir):
-        d.mkdir(parents=True, exist_ok=True)
 
     return XdgPaths(config=config_dir, data=data_dir, state=state_dir, cache=cache_dir)

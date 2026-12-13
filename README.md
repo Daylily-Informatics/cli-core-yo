@@ -1,235 +1,142 @@
-# cli-core-yo
+# cli-core-yo 3
 
-[![GitHub Release](https://img.shields.io/github/v/release/Daylily-Informatics/cli-core-yo?style=flat-square&label=release)](https://github.com/Daylily-Informatics/cli-core-yo/releases/latest)
-[![GitHub Tag](https://img.shields.io/github/v/tag/Daylily-Informatics/cli-core-yo?style=flat-square&label=tag)](https://github.com/Daylily-Informatics/cli-core-yo/tags)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
+Build a Python CLI with typed Typer callbacks, a public command registry and predictable process results. The registry describes each command’s inputs, policy and output modes. Click parses the selected command. Your service owns authorization, data and writes.
 
-`cli-core-yo` v2.0.0 is an opinionated enforcement layer for downstream Python CLIs. It keeps Typer, Click, and Rich as the implementation substrate, but the framework owns root parsing, output mode, dry-run mode, runtime validation, and command policy enforcement.
+**Upgrading from 2.x?** Read the [migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/migration-v3.md) before changing the pin. This is a breaking release.
 
-It is not a standalone service CLI. It is the shared kernel downstream repos embed into their own entrypoints.
+## Install
 
-Use `create_app(spec)` when you need the configured CLI object directly, or `run(spec, argv=None)` when you want process-style execution with an exit code.
+Python 3.10 or later is required. Install the library in the environment that runs your application.
 
-## v2 Contract
-
-The top-level configuration is an immutable `CliSpec`.
-
-```python
-from cli_core_yo.app import run
-from cli_core_yo.spec import CliSpec, PolicySpec, XdgSpec
-
-SPEC = CliSpec(
-    prog_name="my-tool",
-    app_display_name="My Tool",
-    dist_name="my-tool",
-    root_help="Unified CLI for My Tool.",
-    xdg=XdgSpec(app_dir_name="my-tool"),
-    policy=PolicySpec(),
-)
-
-raise SystemExit(run(SPEC))
+```console
+python -m pip install cli-core-yo==3.0.0
 ```
 
-`CliSpec` in v2 requires:
+## Start with one command
 
-| Field | Purpose |
-| --- | --- |
-| `prog_name` | CLI program name |
-| `app_display_name` | Human-facing app name |
-| `dist_name` | Installed distribution name |
-| `root_help` | Root help text |
-| `xdg` | App-scoped XDG directory policy |
-| `policy` | Framework policy profile |
-
-Optional sections include `config`, `env`, `runtime`, `context`, `output`, `plugins`, `info_hooks`, and `deploy`.
-
-## Root Behavior
-
-The framework owns these root options:
-
-- `--json`
-- `--dry-run`
-- `--no-color`
-- `--debug`
-- `--config PATH`
-- `--runtime-backend BACKEND`
-- `--skip-runtime-check`
-- any `InvocationContextSpec` selectors
-
-JSON is root-global. Downstream commands do not define their own `--json` flags. `--dry-run` is root-global too, and commands that do not support it fail before execution.
-
-## Command Registration
-
-Register downstream behavior through the policy-aware registry.
+Save the following as `word_tool.py`. A plugin receives the registry and the application specification. The command emits the count as data and returns the process status separately.
 
 ```python
 from cli_core_yo import output
+from cli_core_yo.app import run
 from cli_core_yo.registry import CommandRegistry
-from cli_core_yo.spec import CliSpec, CommandPolicy
+from cli_core_yo.runtime import get_context
+from cli_core_yo.spec import CliSpec, CommandPolicy, PluginSpec, XdgSpec
 
 
-def greet() -> None:
-    output.success("hello")
+def count(text: str) -> int:
+    total = len(text.split())
+    if get_context().json_mode:
+        output.emit_json({"count": total})
+    else:
+        output.print_text(total)
+    return 0
 
 
 def register(registry: CommandRegistry, spec: CliSpec) -> None:
     registry.add_command(
-        None,
-        "greet",
-        greet,
-        help_text="Say hello.",
-        policy=CommandPolicy(),
+        None, "count", count,
+        policy=CommandPolicy(mutates_state=False, supports_json=True),
+        help_text="Count words in a string.",
+    )
+
+
+SPEC = CliSpec(
+    prog_name="word-tool",
+    app_display_name="Word Tool",
+    dist_name="word-tool",
+    root_help="Count words.",
+    xdg=XdgSpec(app_dir_name="word-tool"),
+    plugins=PluginSpec(explicit=(f"{__name__}.register",)),
+    version_provider=lambda: "1.0.0",
+)
+
+
+def main() -> int:
+    return run(SPEC)
+```
+
+Expose the function in your installed project. Include the module in your distribution.
+
+```toml
+[project.scripts]
+word-tool = "word_tool:main"
+```
+
+```console
+$ word-tool count "a red kite"
+3
+$ word-tool --json count "a red kite"
+{
+  "count": 3
+}
+```
+
+Both invocations return status zero. Returning `3` from the callback would make the shell see status `3`. Installed services normally omit `version_provider` so the built-in `version` reads their distribution metadata.
+
+## Pick an output contract
+
+Put root flags before the command. Only use modes the command registers. Passing both output flags or requesting an unsupported mode returns `2` before the handler runs.
+
+| Caller | Registration | Output |
+| --- | --- | --- |
+| Person at a terminal | No machine flag | `print_text` preserves line breaks, long paths and literal shell syntax. |
+| One result | `supports_json=True` | `--json` selects one document from `emit_json`. |
+| Continuous consumer | `supports_jsonl=True` | `--jsonl` selects one compact object per line from `emit_jsonl`. |
+
+Warnings and diagnostics go to stderr. If a stream fails after writing records, consume the complete records and use the exit status to determine the outcome.
+
+## A previewable write
+
+Register a planner with an `apply` handler. Both modes call the planner once. Only a live invocation passes the private value to `apply`. Choose preview fields explicitly.
+
+```python
+from pathlib import Path
+from cli_core_yo.registry import Plan
+
+
+def plan_note(path: Path, text: str) -> Plan[tuple[Path, str]]:
+    return Plan((path, text), {"operation": "create", "path": path})
+
+
+def create_note(change: tuple[Path, str]) -> None:
+    path, text = change
+    with path.open("x", encoding="utf-8") as target:
+        target.write(text)
+    output.print_text(path)
+
+
+def register_note(registry: CommandRegistry, spec: CliSpec) -> None:
+    registry.add_command(
+        None, "note", plan_note, apply=create_note,
+        policy=CommandPolicy(mutates_state=True),
+        help_text="Create a note.",
     )
 ```
 
-The supported registry surface is:
+Call `register_note(registry, spec)` from the plugin to expose it. `word-tool --dry-run note draft.txt "hello"` then shows the operation and path without opening the file. Keep the planner and argument callbacks free of writes. The library cannot undo side effects in application code.
 
-- `add_group(name, help_text="", order=None)`
-- `add_command(group_path, name, callback, *, help_text="", policy, order=None)`
+## Explore the complete example
 
-`add_typer_app()` is not part of the v2 contract.
-
-## Built-Ins
-
-The framework provides built-ins through the same registry and policy machinery:
-
-- `version`
-- `info`
-- optional `config`
-- optional `env`
-- optional `runtime`
-
-`runtime` is enabled only when `RuntimeSpec` is configured. When present, it includes `runtime status`, `runtime check`, and `runtime explain`.
-
-## Runtime And Output
-
-Use `get_context()` inside commands when you need invocation-scoped state.
-
-```python
-from cli_core_yo.runtime import get_context
-
-
-def show_runtime() -> None:
-    ctx = get_context()
-    print(ctx.spec.prog_name)
-    print(ctx.json_mode)
-    print(ctx.dry_run)
-    print(ctx.backend_name)
-```
-
-Output helpers live in `cli_core_yo.output`. Human output goes to stdout, diagnostics go to stderr, and JSON output is deterministic UTF-8 with sorted keys, `indent=2`, and a trailing newline.
-
-Environment hooks that matter at the framework level:
-
-- `NO_COLOR` disables ANSI styling
-- `CLI_CORE_YO_DEBUG=1` enables traceback diagnostics
-- `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` override XDG resolution
-
-## Conformance Helpers
-
-Downstream repos can reuse `cli_core_yo.conformance` in pytest suites.
-
-```python
-from cli_core_yo.app import create_app
-from cli_core_yo.conformance import assert_exit_code, assert_json_output, invoke
-from cli_core_yo.spec import CliSpec, PolicySpec, XdgSpec
-
-SPEC = CliSpec(
-    prog_name="my-tool",
-    app_display_name="My Tool",
-    dist_name="my-tool",
-    root_help="Unified CLI for My Tool.",
-    xdg=XdgSpec(app_dir_name="my-tool"),
-    policy=PolicySpec(),
-)
-
-app = create_app(SPEC)
-result = invoke(app, ["--json", "version"])
-assert_exit_code(result, 0)
-data = assert_json_output(result)
-assert "version" in data
-```
-
-The helper module is intentionally small and generic:
-
-- `invoke(app, argv, ...)`
-- `stdout_text(result)`
-- `stderr_text(result)`
-- `json_output(result)`
-- `assert_exit_code(result, expected)`
-- `assert_json_output(result, expected=None)`
-- `assert_no_ansi(text)`
-- `assert_stdout_only(result)`
-
-## CLI Syntax Validation (Opt-In)
-
-Downstream test suites and CI jobs can validate a declared command surface
-without changing app construction or runtime behavior. `create_app()` and
-`run()` never invoke this validator automatically.
-
-```python
-from cli_core_yo.validation import (
-    CliSyntaxValidationConfig,
-    CommandPolicyExpectation,
-    validate_cli,
-)
-
-report = validate_cli(
-    app,
-    CliSyntaxValidationConfig(
-        required_root_flags=("--json", "--dry-run"),
-        required_commands=("version", "info"),
-        policy_expectations={
-            "version": CommandPolicyExpectation(
-                supports_json=True,
-                runtime_guard="exempt",
-            )
-        },
-        mode="fail",
-    ),
-)
-assert report.is_valid
-assert report.exit_code == 0
-```
-
-`report.to_dict()` returns a machine-readable command tree and finding list for
-CI output. Use `mode="warn"` during migration to retain findings while keeping
-the report exit code at zero. Intentional, temporary deviations can be declared
-with `FindingAllowance`; they remain in the report but do not fail the gate.
-
-## Development
-
-Bootstrap a local environment from the repo root:
+The [standalone example](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/examples/word_tool.py) includes an entry point, a nested forwarding command, a write and a stream. From its directory, the following commands use the installed library.
 
 ```console
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
+$ python word_tool.py --jsonl events red kite
+{"position":1,"word":"red"}
+{"position":2,"word":"kite"}
+$ python word_tool.py tools inspect args -- --region west
+--region
+west
+$ python word_tool.py --json --dry-run note draft.txt "hello"
+{
+  "operation": "create",
+  "path": "draft.txt"
+}
 ```
 
-Validation commands used by this repo:
+## Reference
 
-```console
-python -m pytest tests/ -v --cov=cli_core_yo
-ruff check cli_core_yo tests
-ruff format --check cli_core_yo tests
-mypy cli_core_yo --ignore-missing-imports
-python -m build
-twine check dist/*
-```
-
-## Guidance For AI Agents
-
-- Treat this repository as the shared CLI framework layer, not as a downstream app.
-- Define exactly one immutable `CliSpec` in downstream CLIs.
-- Register commands through `CommandRegistry` with explicit `CommandPolicy` metadata.
-- Keep JSON and dry-run ownership in the framework, not in downstream callbacks.
-- Do not rely on `add_typer_app()` or legacy JSON flag behavior.
-- Use `cli_core_yo.output` for user-facing output and `cli_core_yo.conformance` for pytest contract checks.
-
-For the repo-specific agent policy, see [`AI_DIRECTIVE.md`](AI_DIRECTIVE.md).
-
-## License
-
-MIT. See [`LICENSE`](LICENSE).
- 
+- [Public API and command behavior](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/SPEC.md) covers configuration sources, runtime diagnostics, help order, output and exit codes.
+- [Integration examples](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/integration.md) show safe configuration display, non-CLI startup, command-specific prerequisites and optional syntax reports.
+- [Migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/migration-v3.md) maps removed interfaces to replacements.
+- [MIT license](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/LICENSE)

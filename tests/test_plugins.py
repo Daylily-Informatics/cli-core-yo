@@ -1,4 +1,4 @@
-"""Tests for plugin loading in v2."""
+"""Tests for plugin loading in v3."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 from cli_core_yo.errors import PluginLoadError
 from cli_core_yo.plugins import _invoke_plugin, load_plugins
 from cli_core_yo.registry import CommandRegistry
-from cli_core_yo.spec import CliSpec, CommandPolicy, PluginSpec, PolicySpec, XdgSpec
+from cli_core_yo.spec import CliSpec, CommandPolicy, PluginSpec, XdgSpec
 
 
 def _spec(*, explicit: list[str] | None = None, entry_points: list[str] | None = None) -> CliSpec:
@@ -20,13 +20,12 @@ def _spec(*, explicit: list[str] | None = None, entry_points: list[str] | None =
         dist_name="demo",
         root_help="Demo CLI.",
         xdg=XdgSpec(app_dir_name="demo"),
-        policy=PolicySpec(),
         plugins=PluginSpec(explicit=list(explicit or []), entry_points=list(entry_points or [])),
     )
 
 
 def _register_command(registry: CommandRegistry, spec: CliSpec) -> None:
-    registry.add_command(None, "hello", lambda: None, policy=CommandPolicy())
+    registry.add_command(None, "hello", lambda: None, policy=CommandPolicy(mutates_state=False))
 
 
 class TestLoadPlugins:

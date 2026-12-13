@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 from types import SimpleNamespace
 
@@ -25,33 +24,9 @@ def _json_app() -> typer.Typer:
 
 
 class TestBuildRunner:
-    def test_falls_back_when_mix_stderr_is_not_supported(self) -> None:
+    def test_build_runner(self) -> None:
         runner = conformance.build_runner()
         assert isinstance(runner, CliRunner)
-
-    def test_uses_mix_stderr_when_supported(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        class FakeRunner:
-            def __init__(self, *, mix_stderr: bool = False) -> None:
-                self.mix_stderr = mix_stderr
-
-        def fake_signature(_obj: object) -> inspect.Signature:
-            return inspect.Signature(
-                [
-                    inspect.Parameter(
-                        "mix_stderr",
-                        inspect.Parameter.KEYWORD_ONLY,
-                        default=False,
-                    )
-                ]
-            )
-
-        monkeypatch.setattr(conformance, "CliRunner", FakeRunner)
-        monkeypatch.setattr(conformance.inspect, "signature", fake_signature)
-
-        runner = conformance.build_runner(mix_stderr=True)
-
-        assert isinstance(runner, FakeRunner)
-        assert runner.mix_stderr is True
 
 
 class TestInvokeAndReaders:
@@ -70,10 +45,6 @@ class TestInvokeAndReaders:
         result = SimpleNamespace(stdout='{"hello": "world"}\n')
         assert conformance.stdout_text(result).strip() == '{"hello": "world"}'
 
-    def test_stdout_text_falls_back_to_output(self) -> None:
-        result = SimpleNamespace(output="fallback\n")
-        assert conformance.stdout_text(result) == "fallback\n"
-
     def test_stderr_text_reads_separate_stream(self) -> None:
         result = SimpleNamespace(stderr="problem\n")
         assert conformance.stderr_text(result) == "problem\n"
@@ -81,10 +52,6 @@ class TestInvokeAndReaders:
     def test_combined_output_prefers_output_attribute(self) -> None:
         result = SimpleNamespace(output="combined\n", stdout="ignored\n", stderr="ignored\n")
         assert conformance.combined_output(result) == "combined\n"
-
-    def test_combined_output_falls_back_to_stdout_and_stderr(self) -> None:
-        result = SimpleNamespace(stdout="left\n", stderr="right\n")
-        assert conformance.combined_output(result) == "left\nright\n"
 
 
 class TestAssertions:

@@ -1,4 +1,4 @@
-"""High-signal v2 app contract tests."""
+"""High-signal v3 app contract tests."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ from typer.testing import CliRunner
 import cli_core_yo.app as app_module
 from cli_core_yo import output
 from cli_core_yo.app import create_app, run
-from cli_core_yo.errors import ContractViolationError, RuntimeValidationError, SpecValidationError
+from cli_core_yo.errors import ContractViolationError, SpecValidationError
 from cli_core_yo.registry import CommandRegistry
-from cli_core_yo.runtime import _reset, get_context, initialize
+from cli_core_yo.runtime import get_context, service_settings
+from cli_core_yo.runtime_checks import evaluate_policy, resolve_backend
+from cli_core_yo.config import _resolve_template
 from cli_core_yo.spec import (
-    BackendDetectSpec,
     BackendValidationSpec,
     CliSpec,
     CommandPolicy,
@@ -30,12 +31,10 @@ from cli_core_yo.spec import (
     ExecutionBackendSpec,
     InvocationContextSpec,
     PluginSpec,
-    PolicySpec,
     PrereqSpec,
     RuntimeSpec,
     XdgSpec,
 )
-from cli_core_yo.xdg import XdgPaths
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +63,7 @@ def _base_spec(**kwargs) -> CliSpec:
         dist_name="demo",
         root_help="Demo CLI.",
         xdg=XdgSpec(app_dir_name="demo"),
-        policy=PolicySpec(),
+        version_provider=lambda: "3.0.0",
         **kwargs,
     )
 
@@ -74,12 +73,12 @@ def _system_runtime(*, failing_prereq: bool = False) -> RuntimeSpec:
     if failing_prereq:
         prereqs.append(PrereqSpec(key="missing", kind="file", value="/definitely/missing"))
     return RuntimeSpec(
+        default_backend="system",
         supported_backends=[
             ExecutionBackendSpec(
                 name="system",
                 kind="system",
                 entry_guidance="Use the system interpreter.",
-                detect=BackendDetectSpec(binaries=("python",)),
                 validation=BackendValidationSpec(env_vars=("PATH",)),
             )
         ],
@@ -89,19 +88,18 @@ def _system_runtime(*, failing_prereq: bool = False) -> RuntimeSpec:
 
 def _multi_backend_runtime(*, allow_skip_check: bool = False) -> RuntimeSpec:
     return RuntimeSpec(
+        default_backend="system",
         supported_backends=[
             ExecutionBackendSpec(
                 name="system",
                 kind="system",
                 entry_guidance="Use the system interpreter.",
-                detect=BackendDetectSpec(binaries=("python",)),
                 validation=BackendValidationSpec(env_vars=("PATH",)),
             ),
             ExecutionBackendSpec(
                 name="conda",
                 kind="conda",
                 entry_guidance="Activate the conda environment first.",
-                detect=BackendDetectSpec(env_vars=("CONDA_PREFIX",)),
                 validation=BackendValidationSpec(env_vars=("CONDA_PREFIX",)),
             ),
         ],
@@ -109,22 +107,15 @@ def _multi_backend_runtime(*, allow_skip_check: bool = False) -> RuntimeSpec:
     )
 
 
-def _runtime_paths(tmp_path: Path) -> XdgPaths:
-    return XdgPaths(
-        config=tmp_path / "config",
-        data=tmp_path / "data",
-        state=tmp_path / "state",
-        cache=tmp_path / "cache",
-    )
+def _runtime_app():
+    return create_app(_base_spec(
+        plugins=PluginSpec(explicit=(f"{__name__}._runtime_plugin",)),
+        runtime=_system_runtime(failing_prereq=True),
+    ))
 
 
-@pytest.fixture(autouse=True)
-def _reset_runtime_state() -> None:
-    output._reset_console()
-    _reset()
-    yield
-    output._reset_console()
-    _reset()
+def _runtime_plugin(registry, spec):
+    registry.add_command(None, "sync", lambda: None, policy=CommandPolicy(mutates_state=True))
 
 
 class TestRootContract:
@@ -144,7 +135,7 @@ class TestRootContract:
                 None,
                 "nojson",
                 nojson,
-                policy=CommandPolicy(runtime_guard="exempt"),
+                policy=CommandPolicy(mutates_state=False, runtime_guard="exempt"),
             )
 
         plugin = _register_module(monkeypatch, "tests_plugin_nojson", register)
@@ -153,10 +144,10 @@ class TestRootContract:
         result = CliRunner().invoke(app, ["--json", "nojson"])
 
         assert result.exit_code == 2
-        payload = json.loads(result.stdout)
+        payload = json.loads(result.stderr)
         assert payload["error"]["code"] == "contract_violation"
         assert payload["error"]["details"]["command"] == "nojson"
-        assert result.stderr == ""
+        assert result.stdout == ""
 
     def test_dry_run_rejected_for_unsupported_command(
         self,
@@ -170,7 +161,7 @@ class TestRootContract:
                 None,
                 "nojson",
                 nojson,
-                policy=CommandPolicy(runtime_guard="exempt"),
+                policy=CommandPolicy(mutates_state=False, runtime_guard="exempt"),
             )
 
         plugin = _register_module(monkeypatch, "tests_plugin_dryrun", register)
@@ -180,7 +171,7 @@ class TestRootContract:
 
         assert result.exit_code == 2
         assert result.stdout == ""
-        assert "Dry-run mode is not supported" in result.stderr
+        assert "does not support --dry-run" in result.stderr
 
     def test_invocation_selectors_populate_runtime_context(
         self,
@@ -200,7 +191,7 @@ class TestRootContract:
                 None,
                 "report",
                 report,
-                policy=CommandPolicy(supports_json=True, runtime_guard="exempt"),
+                policy=CommandPolicy(mutates_state=False, supports_json=True, runtime_guard="exempt"),
             )
 
         plugin = _register_module(monkeypatch, "tests_plugin_context", register)
@@ -242,7 +233,7 @@ class TestRuntimeContract:
                 None,
                 "guarded",
                 guarded,
-                policy=CommandPolicy(supports_json=True, runtime_guard="required"),
+                policy=CommandPolicy(mutates_state=False, supports_json=True, runtime_guard="required"),
             )
 
         plugin = _register_module(monkeypatch, "tests_plugin_guarded", register)
@@ -256,10 +247,10 @@ class TestRuntimeContract:
         result = CliRunner().invoke(app, ["--json", "guarded"])
 
         assert result.exit_code == 3
-        payload = json.loads(result.stdout)
+        payload = json.loads(result.stderr)
         assert payload["error"]["code"] == "runtime_validation_failed"
         assert payload["error"]["details"]["summary"]["blocking_failures"] == 1
-        assert result.stderr == ""
+        assert result.stdout == ""
 
     def test_runtime_exempt_command_bypasses_runtime_guard(
         self,
@@ -274,7 +265,7 @@ class TestRuntimeContract:
                 None,
                 "hello",
                 hello,
-                policy=CommandPolicy(supports_json=True, runtime_guard="exempt"),
+                policy=CommandPolicy(mutates_state=False, supports_json=True, runtime_guard="exempt"),
             )
 
         plugin = _register_module(monkeypatch, "tests_plugin_runtime_exempt", register)
@@ -291,15 +282,15 @@ class TestRuntimeContract:
         assert json.loads(result.stdout) == {"backend": "system", "ok": True}
 
     def test_runtime_group_status_and_check_emit_json(self) -> None:
-        app = create_app(_base_spec(runtime=_system_runtime(failing_prereq=True)))
+        app = _runtime_app()
         runner = CliRunner()
 
         status = runner.invoke(app, ["--json", "runtime", "status"])
-        check = runner.invoke(app, ["--json", "runtime", "check"])
+        check = runner.invoke(app, ["--json", "runtime", "check", "--command", "sync"])
 
         assert status.exit_code == 0
         assert json.loads(status.stdout)["backend_name"] == "system"
-        assert check.exit_code == 0
+        assert check.exit_code == 3
         payload = json.loads(check.stdout)
         assert payload["summary"]["fail"] == 1
         assert payload["results"][0]["key"].startswith("system:")
@@ -352,7 +343,7 @@ class TestConfigAndEnvBuiltins:
 
         assert result.exit_code == 0
         assert "Demo" in result.stdout
-        assert "unknown" in result.stdout or "." in result.stdout
+        assert "3.0.0" in result.stdout
 
     def test_human_info_includes_runtime_config_and_hooks(self) -> None:
         app = create_app(
@@ -395,7 +386,7 @@ class TestConfigAndEnvBuiltins:
 
         assert result.exit_code == 0
         assert config_file.read_text(encoding="utf-8") == '{\n  "ok": true\n}\n'
-        assert "Config file created" in result.stdout
+        assert "Wrote" in result.stdout
 
     def test_config_init_existing_file_requires_force(self, tmp_path: Path) -> None:
         app = create_app(
@@ -421,21 +412,21 @@ class TestConfigAndEnvBuiltins:
         result = CliRunner().invoke(app, ["--dry-run", "config", "init", "--force"])
 
         assert result.exit_code == 0
-        assert "Existing config would be overwritten." in result.stdout
+        assert "Overwrite: True" in result.stdout
 
     def test_config_show_missing_file_errors(self) -> None:
         app = create_app(
-            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n"))
+            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", display=lambda path: json.loads(path.read_text(encoding="utf-8"))))
         )
 
         result = CliRunner().invoke(app, ["config", "show"])
 
         assert result.exit_code == 1
-        assert "Config file not found" in result.output
+        assert "Missing configuration input" in result.output
 
     def test_config_show_human_output(self, tmp_path: Path) -> None:
         app = create_app(
-            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n"))
+            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", display=lambda path: json.loads(path.read_text(encoding="utf-8"))))
         )
         config_file = tmp_path / "config-home" / "demo" / "config.json"
         config_file.parent.mkdir(parents=True, exist_ok=True)
@@ -444,7 +435,7 @@ class TestConfigAndEnvBuiltins:
         result = CliRunner().invoke(app, ["config", "show"])
 
         assert result.exit_code == 0
-        assert result.stdout == '{"hello": "world"}\n'
+        assert result.stdout == "hello: world\n"
 
     def test_config_validate_missing_file_errors(self) -> None:
         app = create_app(
@@ -462,7 +453,7 @@ class TestConfigAndEnvBuiltins:
         assert result.exit_code == 1
         assert "Config file not found" in result.output
 
-    def test_config_validate_without_validator_accepts_human_output(self, tmp_path: Path) -> None:
+    def test_config_validate_without_validator_is_unavailable(self, tmp_path: Path) -> None:
         app = create_app(
             _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n"))
         )
@@ -472,8 +463,8 @@ class TestConfigAndEnvBuiltins:
 
         result = CliRunner().invoke(app, ["config", "validate"])
 
-        assert result.exit_code == 0
-        assert "No validator configured; config is accepted." in result.stdout
+        assert result.exit_code == 2
+        assert app.registry.get_command("config/validate") is None
 
     def test_config_validate_failure_human_output(self, tmp_path: Path) -> None:
         app = create_app(
@@ -551,49 +542,22 @@ class TestConfigAndEnvBuiltins:
         app = create_app(
             _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n"))
         )
-        registry = app._cli_core_yo_registry  # type: ignore[attr-defined]
-        command = registry.get_command(("config", "edit"))
-        assert command is not None
-
-        initialize(
-            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n")),
-            _runtime_paths(tmp_path),
-            config_path=tmp_path / "config-home" / "demo" / "config.json",
-        )
-        monkeypatch.setattr(app_module.sys, "stdin", SimpleNamespace(isatty=lambda: True))
-
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
         with pytest.raises(click.ClickException, match="Config file not found"):
-            command.callback()
+            app(["config", "edit"], standalone_mode=False)
 
     def test_config_edit_reports_editor_failure(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     ) -> None:
-        app = create_app(
-            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n"))
-        )
-        registry = app._cli_core_yo_registry  # type: ignore[attr-defined]
-        command = registry.get_command(("config", "edit"))
-        assert command is not None
-        config_file = tmp_path / "config-home" / "demo" / "config.json"
-        config_file.parent.mkdir(parents=True, exist_ok=True)
-        config_file.write_text("{}\n", encoding="utf-8")
-        initialize(
-            _base_spec(config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}\n")),
-            _runtime_paths(tmp_path),
-            config_path=config_file,
-        )
-        monkeypatch.setattr(app_module.sys, "stdin", SimpleNamespace(isatty=lambda: True))
-        monkeypatch.setenv("VISUAL", "fake-editor")
+        path = tmp_path / "config.json"
+        path.write_text("{}", encoding="utf-8")
+        spec = _base_spec(config=ConfigSpec(absolute_path=path))
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+        monkeypatch.setenv("EDITOR", "fake-editor")
         monkeypatch.setattr(
-            app_module.subprocess,
-            "run",
-            lambda command, check=False: subprocess.CompletedProcess(command, 1),
+            subprocess, "run", lambda command, check=False: subprocess.CompletedProcess(command, 1)
         )
-
-        with pytest.raises(click.ClickException, match="Editor exited with code 1"):
-            command.callback()
+        assert run(spec, ["config", "edit"]) == 1
 
     def test_config_reset_dry_run_existing_file_reports_backup(self, tmp_path: Path) -> None:
         app = create_app(
@@ -606,7 +570,7 @@ class TestConfigAndEnvBuiltins:
         result = CliRunner().invoke(app, ["--dry-run", "config", "reset"])
 
         assert result.exit_code == 0
-        assert "Would back up" in result.stdout
+        assert "Back up existing file: True" in result.stdout
 
     def test_config_reset_abort_path(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -641,7 +605,7 @@ class TestConfigAndEnvBuiltins:
         assert config_file.read_text(encoding="utf-8") == "new\n"
         assert len(backups) == 1
         assert backups[0].read_text(encoding="utf-8") == "old\n"
-        assert "Config reset to template" in result.stdout
+        assert "Wrote" in result.stdout
 
     def test_env_status_human_output_when_active(self, monkeypatch: pytest.MonkeyPatch) -> None:
         app = create_app(
@@ -707,26 +671,26 @@ class TestConfigAndEnvBuiltins:
         assert reset.stdout == "source deactivate.sh\nsource activate.sh\n"
 
     def test_runtime_status_check_and_explain_human_output(self) -> None:
-        app = create_app(_base_spec(runtime=_system_runtime(failing_prereq=True)))
+        app = _runtime_app()
         runner = CliRunner()
 
         status = runner.invoke(app, ["runtime", "status"])
-        check = runner.invoke(app, ["runtime", "check"])
-        explain = runner.invoke(app, ["runtime", "explain"])
+        check = runner.invoke(app, ["runtime", "check", "--command", "sync"])
+        explain = runner.invoke(app, ["runtime", "explain", "--command", "sync"])
 
         assert status.exit_code == 0
-        assert "Runtime status" in status.stdout
-        assert "Backend: system" in status.stdout
-        assert check.exit_code == 0
-        assert "Runtime check" in check.stdout
+        assert "Runtime environment" in status.stdout
+        assert "backend_name: system" in status.stdout
+        assert check.exit_code == 3
+        assert "Command: sync" in check.stdout
         assert explain.exit_code == 0
-        assert "Runtime explain" in explain.stdout
+        assert "Command: sync" in explain.stdout
         assert "Use the system interpreter." in explain.stdout
 
     def test_runtime_explain_json_output(self) -> None:
-        app = create_app(_base_spec(runtime=_system_runtime(failing_prereq=True)))
+        app = _runtime_app()
 
-        result = CliRunner().invoke(app, ["--json", "runtime", "explain"])
+        result = CliRunner().invoke(app, ["--json", "runtime", "explain", "--command", "sync"])
 
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
@@ -761,6 +725,7 @@ class TestAppHelpers:
         assert list(params) == [
             "ctx",
             "json",
+            "jsonl",
             "dry_run",
             "no_color",
             "debug",
@@ -786,19 +751,6 @@ class TestAppHelpers:
         assert "--runtime-backend" in flags
         assert "--skip-runtime-check" in flags
 
-    def test_validate_spec_rejects_invalid_profile(self) -> None:
-        spec = CliSpec(
-            prog_name="demo",
-            app_display_name="Demo",
-            dist_name="demo",
-            root_help="Demo CLI.",
-            xdg=XdgSpec(app_dir_name="demo"),
-            policy=PolicySpec(profile="legacy"),  # type: ignore[arg-type]
-        )
-
-        with pytest.raises(SpecValidationError, match="policy.profile must be 'platform-v2'"):
-            app_module._validate_spec(spec)
-
     def test_validate_spec_rejects_reserved_context_name(self) -> None:
         spec = _base_spec(
             context=InvocationContextSpec(
@@ -818,14 +770,12 @@ class TestAppHelpers:
                     name="system",
                     kind="system",
                     entry_guidance="Use system",
-                    detect=BackendDetectSpec(binaries=("python",)),
                     validation=BackendValidationSpec(env_vars=("PATH",)),
                 ),
                 ExecutionBackendSpec(
                     name="system",
                     kind="conda",
                     entry_guidance="Use conda",
-                    detect=BackendDetectSpec(env_vars=("CONDA_PREFIX",)),
                     validation=BackendValidationSpec(env_vars=("CONDA_PREFIX",)),
                 ),
             ]
@@ -836,7 +786,6 @@ class TestAppHelpers:
                     name="system",
                     kind="system",
                     entry_guidance="Use system",
-                    detect=BackendDetectSpec(binaries=("python",)),
                     validation=BackendValidationSpec(env_vars=("PATH",)),
                 )
             ],
@@ -882,7 +831,7 @@ class TestAppHelpers:
                                 name="env1", option_flags=("--env",), value_type="str"
                             ),
                             ContextOptionSpec(
-                                name="env2", option_flags=("--env",), value_type="str"
+                                name="env3", option_flags=("--env",), value_type="str"
                             ),
                         ]
                     )
@@ -913,54 +862,20 @@ class TestAppHelpers:
             with pytest.raises(SpecValidationError, match=message):
                 app_module._validate_spec(spec)
 
-    def test_runtime_report_without_runtime_returns_off(self, tmp_path: Path) -> None:
-        ctx = initialize(_base_spec(), _runtime_paths(tmp_path))
-
-        report = app_module._runtime_report(run_checks=True)
-
-        assert report.backend is None
-        assert report.effective_guard_mode == "off"
-        assert report.config_path == ctx.config_path
+    def test_runtime_report_without_runtime_returns_off(self) -> None:
+        report = evaluate_policy(None, None, CommandPolicy(mutates_state=False))
+        assert report.mode == "off"
 
     def test_effective_runtime_guard_handles_all_modes(self) -> None:
-        runtime_spec = _base_spec(runtime=_system_runtime()).runtime
-        assert runtime_spec is not None
-        assert app_module._effective_runtime_guard(_base_spec(), CommandPolicy()) == "off"
-        assert (
-            app_module._effective_runtime_guard(
-                _base_spec(runtime=runtime_spec), CommandPolicy(runtime_guard="exempt")
-            )
-            == "off"
-        )
-        assert (
-            app_module._effective_runtime_guard(
-                _base_spec(runtime=runtime_spec), CommandPolicy(runtime_guard="advisory")
-            )
-            == "advisory"
-        )
+        runtime = _system_runtime()
+        backend = resolve_backend(runtime)
+        for guard, mode in (("exempt", "off"), ("advisory", "advisory"), ("required", "enforced")):
+            policy = CommandPolicy(mutates_state=False, runtime_guard=guard)
+            assert evaluate_policy(runtime, backend, policy).mode == mode
 
-    def test_emit_framework_error_human_runtime_validation_outputs_report(self, capsys) -> None:
-        exc = RuntimeValidationError(
-            "Runtime validation failed.",
-            details={
-                "results": [
-                    {
-                        "key": "missing",
-                        "status": "fail",
-                        "severity": "error",
-                        "summary": "Missing dependency",
-                        "detail": None,
-                    }
-                ]
-            },
-        )
-
-        app_module._emit_framework_error(exc)
-
-        captured = capsys.readouterr()
-
-        assert "Runtime validation failed." in captured.err
-        assert "Runtime validation" in captured.out
+    def test_human_runtime_validation_outputs_report(self) -> None:
+        result = CliRunner().invoke(_runtime_app(), ["sync"])
+        assert "missing" in result.stderr.lower()
 
     def test_resolve_template_and_config_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -970,35 +885,27 @@ class TestAppHelpers:
             template_resource=("cli_core_yo", "__init__.py"),
         )
 
-        template = app_module._resolve_template(config_spec)
-        path = app_module._resolve_config_path(config_spec, _runtime_paths(tmp_path))
-
+        spec = _base_spec(config=config_spec)
+        template = _resolve_template(config_spec)
+        selection = service_settings(spec).config
         monkeypatch.chdir(tmp_path)
-        override = app_module._resolve_invocation_config_path(None, "demo.json")
-
+        override = service_settings(spec, config="demo.json").config
         assert b"cli-core-yo" in template
-        assert path == Path("/tmp/demo.json")
-        assert override == (tmp_path / "demo.json").resolve()
+        assert selection.path == Path("/tmp/demo.json").resolve()
+        assert override.path == (tmp_path / "demo.json").resolve()
 
-    def test_resolve_template_and_config_path_require_sources(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="no template source"):
-            app_module._resolve_template(
-                SimpleNamespace(template_bytes=None, template_resource=None)
-            )  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="no location source"):
-            app_module._resolve_config_path(
-                SimpleNamespace(xdg_relative_path=None, absolute_path=None),  # type: ignore[arg-type]
-                _runtime_paths(tmp_path),
-            )
+    def test_resolve_template_and_config_path_require_sources(self) -> None:
+        with pytest.raises(ValueError):
+            _resolve_template(ConfigSpec(xdg_relative_path="demo.json"))
+        with pytest.raises(ValueError):
+            ConfigSpec()
 
-    def test_active_config_path_requires_enabled_config(self, tmp_path: Path) -> None:
-        initialize(_base_spec(), _runtime_paths(tmp_path), config_path=None)
-
-        with pytest.raises(RuntimeError, match="config group is disabled"):
-            app_module._active_config_path()
+    def test_active_config_path_requires_enabled_config(self) -> None:
+        with pytest.raises(ContractViolationError):
+            service_settings(_base_spec(), config="demo.json")
 
     def test_command_path_none_returns_none(self) -> None:
-        assert app_module._command_path(None) is None
+        assert create_app(_base_spec()).registry.get_command("absent") is None
 
     def test_run_maps_framework_exceptions_to_exit_codes(
         self, monkeypatch: pytest.MonkeyPatch, capsys
@@ -1007,12 +914,12 @@ class TestAppHelpers:
             def __init__(self, exc: BaseException) -> None:
                 self.exc = exc
 
-            def __call__(self, args: list[str], standalone_mode: bool = False) -> None:
+            def __call__(self, args: list[str], prog_name: str, standalone_mode: bool = False) -> None:
                 raise self.exc
 
         ctx = click.Context(click.Command("demo"))
         cases = [
-            (click.exceptions.NoArgsIsHelpError(ctx), 0),
+            (click.exceptions.NoArgsIsHelpError(ctx), 2),
             (click.ClickException("bad click"), 1),
             (SystemExit(7), 7),
             (ContractViolationError("bad contract"), 2),

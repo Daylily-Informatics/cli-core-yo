@@ -1,4 +1,4 @@
-"""Immutable configuration dataclasses for cli-core-yo v2.
+"""Immutable configuration dataclasses for cli-core-yo.
 
 All spec objects are frozen dataclasses. Validation is limited to
 field-local invariants inside each dataclass; cross-object validation
@@ -22,7 +22,6 @@ _ALLOWED_BACKEND_KINDS = {
     "podman",
     "apptainer",
 }
-_ALLOWED_OUTPUT_STREAMS = {"stdout", "stderr"}
 _ALLOWED_RUNTIME_GUARDS = {"off", "advisory", "enforced"}
 _ALLOWED_COMMAND_GUARDS = {"required", "exempt", "advisory"}
 _ALLOWED_PREREQ_KINDS = {
@@ -34,7 +33,13 @@ _ALLOWED_PREREQ_KINDS = {
     "command_probe",
 }
 _ALLOWED_CONTEXT_VALUE_TYPES = {"str", "int", "bool", "choice"}
-_ALLOWED_DEPLOY_CAPABILITIES = {"plan", "apply", "status", "resume", "logs"}
+
+
+def _freeze_sequence(owner: Any, name: str) -> None:
+    items = getattr(owner, name)
+    if not isinstance(items, (tuple, list)):
+        raise ValueError(f"{name} must be a sequence.")
+    object.__setattr__(owner, name, tuple(items))
 
 
 def _require_str(value: Any, field_name: str) -> None:
@@ -66,7 +71,7 @@ class XdgSpec:
 
     def __post_init__(self) -> None:
         _require_str(self.app_dir_name, "app_dir_name")
-        if any(sep in self.app_dir_name for sep in ("/", "\\")):
+        if self.app_dir_name in {".", ".."} or any(sep in self.app_dir_name for sep in ("/", "\\")):
             raise ValueError("app_dir_name must be a single path segment.")
 
 
@@ -76,6 +81,8 @@ class ConfigSpec:
 
     xdg_relative_path: str | None = None
     absolute_path: str | Path | None = None
+    env_var: str | None = None
+    display: Callable[[Path], dict[str, Any]] | None = None
     template_bytes: bytes | None = None
     template_resource: tuple[str, str] | None = None
     validator: Callable[[str], list[str]] | None = None
@@ -86,9 +93,9 @@ class ConfigSpec:
         has_bytes = self.template_bytes is not None
         has_resource = self.template_resource is not None
 
-        if has_relative == has_absolute:
+        if sum((has_relative, has_absolute, self.env_var is not None)) != 1:
             raise ValueError(
-                "Exactly one of xdg_relative_path or absolute_path must be non-null."
+                "Declare exactly one config source: xdg_relative_path, absolute_path or env_var."
             )
 
         if self.xdg_relative_path is not None:
@@ -104,37 +111,23 @@ class ConfigSpec:
             if not Path(self.absolute_path).expanduser().is_absolute():
                 raise ValueError("absolute_path must be absolute.")
 
-        if has_bytes == has_resource:
+        if self.env_var is not None:
+            _require_str(self.env_var, "env_var")
+        if self.display is not None and not callable(self.display):
+            raise ValueError("display must be callable.")
+        if has_bytes and has_resource:
             raise ValueError(
-                "Exactly one of template_bytes or template_resource must be non-null."
+                "Choose one template source."
             )
 
         if self.template_resource is not None:
-            if len(self.template_resource) != 2:
+            if not isinstance(self.template_resource, tuple) or len(self.template_resource) != 2:
                 raise ValueError("template_resource must be a (package, resource) pair.")
             pkg, resource = self.template_resource
             _require_str(pkg, "template_resource[0]")
             _require_str(resource, "template_resource[1]")
         if self.validator is not None and not callable(self.validator):
             raise ValueError("validator must be callable.")
-
-
-@dataclass(frozen=True)
-class BackendDetectSpec:
-    """Local detection hints for a backend."""
-
-    env_vars: tuple[str, ...] = ()
-    binaries: tuple[str, ...] = ()
-    files: tuple[str, ...] = ()
-    command_probe: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if not any((self.env_vars, self.binaries, self.files, self.command_probe)):
-            raise ValueError("BackendDetectSpec requires at least one detection hint.")
-        _require_tuple_of_strs(self.env_vars, "env_vars")
-        _require_tuple_of_strs(self.binaries, "binaries")
-        _require_tuple_of_strs(self.files, "files")
-        _require_tuple_of_strs(self.command_probe, "command_probe")
 
 
 @dataclass(frozen=True)
@@ -162,7 +155,6 @@ class ExecutionBackendSpec:
     name: str
     kind: Literal["system", "venv", "conda", "docker", "podman", "apptainer"]
     entry_guidance: str
-    detect: BackendDetectSpec
     validation: BackendValidationSpec
 
     def __post_init__(self) -> None:
@@ -170,8 +162,6 @@ class ExecutionBackendSpec:
         _require_str(self.entry_guidance, "entry_guidance")
         if self.kind not in _ALLOWED_BACKEND_KINDS:
             raise ValueError(f"kind '{self.kind}' is not a supported backend kind.")
-        if not isinstance(self.detect, BackendDetectSpec):
-            raise ValueError("detect must be a BackendDetectSpec instance.")
         if not isinstance(self.validation, BackendValidationSpec):
             raise ValueError("validation must be a BackendValidationSpec instance.")
 
@@ -184,7 +174,7 @@ class EnvSpec:
     project_root_env_var: str
     activate_script_name: str
     deactivate_script_name: str
-    status_fields: list[str] = field(default_factory=list)
+    status_fields: tuple[str, ...] = ()
     allow_reset: bool = True
     preferred_backend: str | None = None
 
@@ -195,17 +185,9 @@ class EnvSpec:
         _require_str(self.deactivate_script_name, "deactivate_script_name")
         if self.preferred_backend is not None:
             _require_str(self.preferred_backend, "preferred_backend")
-        if not isinstance(self.status_fields, list):
-            raise ValueError("status_fields must be a list of strings.")
+        _freeze_sequence(self, "status_fields")
         if any(not isinstance(item, str) or not item.strip() for item in self.status_fields):
             raise ValueError("status_fields entries must be non-empty strings.")
-
-
-@dataclass(frozen=True)
-class PolicySpec:
-    """Top-level policy profile declaration."""
-
-    profile: Literal["platform-v2"] = "platform-v2"
 
 
 @dataclass(frozen=True)
@@ -214,35 +196,26 @@ class OutputSpec:
 
     support_json: bool = True
     support_no_color_flag: bool = True
-    log_stream: Literal["stderr"] = "stderr"
-    human_stream: Literal["stdout"] = "stdout"
-
-    def __post_init__(self) -> None:
-        if self.log_stream not in _ALLOWED_OUTPUT_STREAMS:
-            raise ValueError("log_stream must be 'stdout' or 'stderr'.")
-        if self.human_stream not in _ALLOWED_OUTPUT_STREAMS:
-            raise ValueError("human_stream must be 'stdout' or 'stderr'.")
+    support_jsonl: bool = True
 
 
 @dataclass(frozen=True)
 class RuntimeSpec:
     """Runtime backend and prerequisite requirements."""
 
-    supported_backends: list[ExecutionBackendSpec]
+    supported_backends: tuple[ExecutionBackendSpec, ...]
     default_backend: str | None = None
     guard_mode: Literal["off", "advisory", "enforced"] = "enforced"
     allow_skip_check: bool = False
-    prereqs: list["PrereqSpec"] = field(default_factory=list)
+    prereqs: tuple["PrereqSpec", ...] = ()
 
     def __post_init__(self) -> None:
         if self.guard_mode not in _ALLOWED_RUNTIME_GUARDS:
             raise ValueError("guard_mode must be 'off', 'advisory', or 'enforced'.")
         if self.default_backend is not None:
             _require_str(self.default_backend, "default_backend")
-        if not isinstance(self.supported_backends, list):
-            raise ValueError("supported_backends must be a list of ExecutionBackendSpec.")
-        if not isinstance(self.prereqs, list):
-            raise ValueError("prereqs must be a list of PrereqSpec.")
+        _freeze_sequence(self, "supported_backends")
+        _freeze_sequence(self, "prereqs")
         if any(
             not isinstance(backend, ExecutionBackendSpec)
             for backend in self.supported_backends
@@ -256,11 +229,10 @@ class RuntimeSpec:
 class InvocationContextSpec:
     """Repository-defined invocation selector options."""
 
-    options: list["ContextOptionSpec"] = field(default_factory=list)
+    options: tuple["ContextOptionSpec", ...] = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.options, list):
-            raise ValueError("options must be a list of ContextOptionSpec.")
+        _freeze_sequence(self, "options")
         if any(not isinstance(option, ContextOptionSpec) for option in self.options):
             raise ValueError("options entries must be ContextOptionSpec instances.")
 
@@ -318,21 +290,6 @@ class ContextOptionSpec:
 
 
 @dataclass(frozen=True)
-class DeploySpec:
-    """Minimal deployment metadata."""
-
-    capabilities: set[Literal["plan", "apply", "status", "resume", "logs"]]
-    require_confirmation_for_apply: bool = True
-    emit_plan_json: bool = True
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.capabilities, set):
-            raise ValueError("capabilities must be a set of deployment capabilities.")
-        if any(cap not in _ALLOWED_DEPLOY_CAPABILITIES for cap in self.capabilities):
-            raise ValueError("capabilities contains an unsupported entry.")
-
-
-@dataclass(frozen=True)
 class PrereqSpec:
     """A local deterministic prerequisite declaration."""
 
@@ -348,8 +305,8 @@ class PrereqSpec:
     value: str | tuple[str, ...]
     help: str = ""
     severity: Literal["error", "warn", "info"] = "error"
-    applies_to_backends: set[str] = field(default_factory=set)
-    tags: set[str] = field(default_factory=set)
+    applies_to_backends: frozenset[str] = field(default_factory=frozenset)
+    tags: frozenset[str] = field(default_factory=frozenset)
     success_message: str | None = None
     failure_message: str | None = None
 
@@ -365,10 +322,12 @@ class PrereqSpec:
             _require_tuple_of_strs(self.value, "value")
         else:
             _require_str(self.value, "value")
-        if not isinstance(self.applies_to_backends, set):
+        if not isinstance(self.applies_to_backends, (set, frozenset)):
             raise ValueError("applies_to_backends must be a set of backend names.")
-        if not isinstance(self.tags, set):
+        object.__setattr__(self, "applies_to_backends", frozenset(self.applies_to_backends))
+        if not isinstance(self.tags, (set, frozenset)):
             raise ValueError("tags must be a set of strings.")
+        object.__setattr__(self, "tags", frozenset(self.tags))
         if any(not isinstance(item, str) or not item.strip() for item in self.applies_to_backends):
             raise ValueError("applies_to_backends entries must be non-empty strings.")
         if any(not isinstance(item, str) or not item.strip() for item in self.tags):
@@ -390,21 +349,23 @@ class PrereqResult:
 class CommandPolicy:
     """Per-command enforcement policy."""
 
-    mutates_state: bool = False
+    mutates_state: bool
     supports_json: bool = False
-    supports_dry_run: bool = False
+    supports_jsonl: bool = False
+    forward_args: bool = False
     runtime_guard: Literal["required", "exempt", "advisory"] = "required"
     interactive: bool = False
     long_running: bool = False
-    prereq_tags: set[str] = field(default_factory=set)
+    prereq_tags: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         if self.runtime_guard not in _ALLOWED_COMMAND_GUARDS:
             raise ValueError("runtime_guard must be 'required', 'exempt', or 'advisory'.")
-        if self.supports_dry_run and not self.mutates_state:
-            raise ValueError("supports_dry_run=True is only valid when mutates_state=True.")
-        if not isinstance(self.prereq_tags, set):
+        if type(self.mutates_state) is not bool:
+            raise ValueError("mutates_state must be an explicit boolean.")
+        if not isinstance(self.prereq_tags, (set, frozenset)):
             raise ValueError("prereq_tags must be a set of strings.")
+        object.__setattr__(self, "prereq_tags", frozenset(self.prereq_tags))
         if any(not isinstance(tag, str) or not tag.strip() for tag in self.prereq_tags):
             raise ValueError("prereq_tags entries must be non-empty strings.")
 
@@ -418,15 +379,14 @@ class CliSpec:
     dist_name: str
     root_help: str
     xdg: XdgSpec
-    policy: PolicySpec
     config: ConfigSpec | None = None
     env: EnvSpec | None = None
     runtime: RuntimeSpec | None = None
     context: InvocationContextSpec | None = None
     output: OutputSpec | None = None
     plugins: PluginSpec = field(default_factory=lambda: PluginSpec())
-    info_hooks: list[Callable[[], list[tuple[str, str]]]] = field(default_factory=list)
-    deploy: DeploySpec | None = None
+    info_hooks: tuple[Callable[[], list[tuple[str, str]]], ...] = ()
+    version_provider: Callable[[], str] | None = None
 
     def __post_init__(self) -> None:
         _require_name(self.prog_name, "prog_name")
@@ -435,8 +395,6 @@ class CliSpec:
         _require_str(self.root_help, "root_help")
         if not isinstance(self.xdg, XdgSpec):
             raise ValueError("xdg must be an XdgSpec instance.")
-        if not isinstance(self.policy, PolicySpec):
-            raise ValueError("policy must be a PolicySpec instance.")
         if self.config is not None and not isinstance(self.config, ConfigSpec):
             raise ValueError("config must be a ConfigSpec instance.")
         if self.env is not None and not isinstance(self.env, EnvSpec):
@@ -449,24 +407,23 @@ class CliSpec:
             raise ValueError("output must be an OutputSpec instance.")
         if not isinstance(self.plugins, PluginSpec):
             raise ValueError("plugins must be a PluginSpec instance.")
-        if not isinstance(self.info_hooks, list):
-            raise ValueError("info_hooks must be a list of callables.")
+        _freeze_sequence(self, "info_hooks")
         if any(not callable(hook) for hook in self.info_hooks):
             raise ValueError("info_hooks entries must be callable.")
-        if self.deploy is not None and not isinstance(self.deploy, DeploySpec):
-            raise ValueError("deploy must be a DeploySpec instance.")
+        if self.version_provider is not None and not callable(self.version_provider):
+            raise ValueError("version_provider must be callable.")
 
 
 @dataclass(frozen=True)
 class PluginSpec:
     """Plugin loading configuration."""
 
-    explicit: list[str] = field(default_factory=list)
-    entry_points: list[str] = field(default_factory=list)
+    explicit: tuple[str, ...] = ()
+    entry_points: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.explicit, list) or not isinstance(self.entry_points, list):
-            raise ValueError("explicit and entry_points must be lists of strings.")
+        _freeze_sequence(self, "explicit")
+        _freeze_sequence(self, "entry_points")
         if any(not isinstance(item, str) or not item.strip() for item in self.explicit):
             raise ValueError("explicit entries must be non-empty strings.")
         if any(not isinstance(item, str) or not item.strip() for item in self.entry_points):
@@ -474,20 +431,17 @@ class PluginSpec:
 
 
 __all__ = [
-    "BackendDetectSpec",
     "BackendValidationSpec",
     "CliSpec",
     "CommandPolicy",
     "ConfigSpec",
     "ContextOptionSpec",
-    "DeploySpec",
     "EnvSpec",
     "ExecutionBackendSpec",
     "InvocationContextSpec",
     "NAME_RE",
     "OutputSpec",
     "PluginSpec",
-    "PolicySpec",
     "PrereqResult",
     "PrereqSpec",
     "RuntimeSpec",

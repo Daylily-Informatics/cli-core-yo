@@ -1,4 +1,4 @@
-"""Deterministic backend and prerequisite helpers for v2 runtime enforcement."""
+"""Deterministic backend and prerequisite helpers for runtime enforcement."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterable, Literal, Mapping, cast
 
-from cli_core_yo.spec import PrereqResult
+from cli_core_yo.errors import ContractViolationError
+from cli_core_yo.spec import CommandPolicy, ExecutionBackendSpec, PrereqResult, RuntimeSpec
 
 Severity = Literal["error", "warn", "info"]
 Status = Literal["pass", "warn", "fail", "skip"]
@@ -23,137 +23,64 @@ Status = Literal["pass", "warn", "fail", "skip"]
 class BackendResolution:
     """Resolved backend metadata for the current invocation."""
 
-    backend_name: str | None
-    backend_kind: str | None
-    backend_spec: Any | None
-    selected_by: Literal["override", "default", "single", "heuristic", "unresolved"]
-    detected: bool = False
-    detail: str | None = None
-
-
-def supported_backends(runtime_spec: Any) -> list[Any]:
-    """Return the declared backend specs in deterministic order."""
-    return list(getattr(runtime_spec, "supported_backends", []) or [])
-
-
-def backend_spec_by_name(runtime_spec: Any, backend_name: str | None) -> Any | None:
-    """Return a backend spec by name, or ``None`` when not found."""
-    if backend_name is None:
-        return None
-    for backend in supported_backends(runtime_spec):
-        if getattr(backend, "name", None) == backend_name:
-            return backend
-    return None
-
-
-def detect_backend_active(kind: str | None, *, env: Mapping[str, str] | None = None) -> bool:
-    """Return ``True`` when the runtime heuristics suggest an active backend."""
-    env_map = env or os.environ
-    if kind == "conda":
-        return bool(env_map.get("CONDA_PREFIX"))
-    if kind == "venv":
-        return bool(env_map.get("VIRTUAL_ENV")) or sys.prefix != sys.base_prefix
-    if kind == "system":
-        return not env_map.get("CONDA_PREFIX") and not env_map.get("VIRTUAL_ENV") and (
-            sys.prefix == sys.base_prefix
-        )
-    if kind in {"docker", "podman", "apptainer"}:
-        return bool(
-            env_map.get("container")
-            or env_map.get("DOCKER_CONTAINER")
-            or env_map.get("PODMAN_CONTAINER")
-            or env_map.get("APPTAINER_CONTAINER")
-        )
-    return False
+    backend_name: str
+    backend_kind: str
+    backend_spec: ExecutionBackendSpec
+    selected_by: Literal["override", "default"]
 
 
 def resolve_backend(
-    runtime_spec: Any,
-    *,
-    backend_override: str | None = None,
-    env: Mapping[str, str] | None = None,
+    runtime_spec: RuntimeSpec, *, backend_override: str | None = None
 ) -> BackendResolution:
-    """Resolve the effective backend for the current invocation."""
-    backends = supported_backends(runtime_spec)
-    if not backends:
-        return BackendResolution(
-            backend_name=None,
-            backend_kind=None,
-            backend_spec=None,
-            selected_by="unresolved",
-            detected=False,
-            detail="No backends were declared.",
-        )
-
-    if backend_override is not None:
-        backend = backend_spec_by_name(runtime_spec, backend_override)
-        if backend is None:
+    """Only the caller or a declared default may select a backend."""
+    name = backend_override if backend_override is not None else runtime_spec.default_backend
+    if name is None:
+        raise ContractViolationError("Select a backend with --runtime-backend.")
+    for backend in runtime_spec.supported_backends:
+        if backend.name == name:
             return BackendResolution(
-                backend_name=backend_override,
-                backend_kind=None,
-                backend_spec=None,
-                selected_by="unresolved",
-                detected=False,
-                detail=f"Unknown backend '{backend_override}'.",
+                name, backend.kind, backend, "override" if backend_override is not None else "default"
             )
-        return BackendResolution(
-            backend_name=getattr(backend, "name", None),
-            backend_kind=getattr(backend, "kind", None),
-            backend_spec=backend,
-            selected_by="override",
-            detected=detect_backend_active(getattr(backend, "kind", None), env=env),
+    raise ContractViolationError(f"Unknown runtime backend: {name}")
+
+
+@dataclass(frozen=True)
+class RuntimeReport:
+    """The same policy decision is used for dispatch and targeted diagnostics."""
+
+    mode: str
+    skipped: bool
+    results: tuple[PrereqResult, ...]
+
+    @property
+    def blocked(self) -> bool:
+        return self.mode == "enforced" and any(
+            row.status == "fail" and row.severity == "error" for row in self.results
         )
 
-    default_backend = getattr(runtime_spec, "default_backend", None)
-    if default_backend is not None:
-        backend = backend_spec_by_name(runtime_spec, default_backend)
-        if backend is not None:
-            return BackendResolution(
-                backend_name=getattr(backend, "name", None),
-                backend_kind=getattr(backend, "kind", None),
-                backend_spec=backend,
-                selected_by="default",
-                detected=detect_backend_active(getattr(backend, "kind", None), env=env),
-            )
 
-    if len(backends) == 1:
-        backend = backends[0]
-        return BackendResolution(
-            backend_name=getattr(backend, "name", None),
-            backend_kind=getattr(backend, "kind", None),
-            backend_spec=backend,
-            selected_by="single",
-            detected=detect_backend_active(getattr(backend, "kind", None), env=env),
-        )
-
-    active_backends = [
-        backend
-        for backend in backends
-        if detect_backend_active(getattr(backend, "kind", None), env=env)
-    ]
-    if active_backends:
-        backend = active_backends[0]
-        detail = None
-        if len(active_backends) > 1:
-            detail = "Multiple backends matched; using the first supported backend."
-        return BackendResolution(
-            backend_name=getattr(backend, "name", None),
-            backend_kind=getattr(backend, "kind", None),
-            backend_spec=backend,
-            selected_by="heuristic",
-            detected=True,
-            detail=detail,
-        )
-
-    backend = backends[0]
-    return BackendResolution(
-        backend_name=getattr(backend, "name", None),
-        backend_kind=getattr(backend, "kind", None),
-        backend_spec=backend,
-        selected_by="heuristic",
-        detected=False,
-        detail="No active backend was detected; falling back to declaration order.",
-    )
+def evaluate_policy(
+    runtime: RuntimeSpec | None,
+    backend: BackendResolution | None,
+    policy: CommandPolicy,
+    *,
+    skip: bool = False,
+) -> RuntimeReport:
+    if runtime is None or runtime.guard_mode == "off" or policy.runtime_guard == "exempt":
+        return RuntimeReport("off", False, ())
+    if backend is None:
+        raise ContractViolationError("Missing runtime backend.")
+    mode = "advisory" if policy.runtime_guard == "advisory" else runtime.guard_mode
+    if skip and not runtime.allow_skip_check:
+        raise ContractViolationError("Skipping runtime checks is disabled.")
+    if mode == "off" or skip:
+        return RuntimeReport(mode, skip and mode != "off", ())
+    results = evaluate_backend_validation(backend.backend_spec, cwd=Path.cwd())
+    results.extend(evaluate_prereqs(
+        runtime.prereqs, backend_name=backend.backend_name,
+        command_tags=policy.prereq_tags, cwd=Path.cwd(),
+    ))
+    return RuntimeReport(mode, False, tuple(results))
 
 
 def prereq_applies(
@@ -293,7 +220,7 @@ def evaluate_prereq(
             detail=None,
         )
 
-    env_map = env or os.environ
+    env_map = os.environ if env is None else env
     if kind == "env_var":
         env_name = str(value)
         if env_name in env_map and env_map.get(env_name):
@@ -302,7 +229,7 @@ def evaluate_prereq(
                 status="pass",
                 severity=severity,
                 summary=success_message or f"Environment variable present: {env_name}",
-                detail=env_map.get(env_name),
+                detail=env_name,
             )
         return _fail_result(
             key=key,
@@ -360,25 +287,25 @@ def evaluate_prereq(
             return _fail_result(
                 key=key,
                 severity=severity,
-                summary=failure_message or f"Command probe failed: {' '.join(command_argv)}",
+                summary=failure_message or f"Command probe failed: {key}",
                 detail=str(exc),
             )
 
         if completed.returncode == 0:
-            detail = (completed.stdout or "").strip() or None
+            detail = None
             return _make_prereq_result(
                 key=key,
                 status="pass",
                 severity=severity,
-                summary=success_message or f"Command probe passed: {' '.join(command_argv)}",
+                summary=success_message or f"Command probe passed: {key}",
                 detail=detail,
             )
 
-        detail = _join_probe_output(completed.stdout, completed.stderr)
+        detail = f"Exit status {completed.returncode}"
         return _fail_result(
             key=key,
             severity=severity,
-            summary=failure_message or f"Command probe failed: {' '.join(command_argv)}",
+            summary=failure_message or f"Command probe failed: {key}",
             detail=detail,
         )
 
@@ -459,13 +386,6 @@ def _coerce_command(value: Any) -> list[str]:
     if isinstance(value, str):
         return shlex.split(value)
     return [str(value)]
-
-
-def _join_probe_output(stdout: str | None, stderr: str | None) -> str | None:
-    text = "\n".join(
-        part.strip() for part in (stdout or "", stderr or "") if part and part.strip()
-    )
-    return text or None
 
 
 def _result_field(result: Any, name: str) -> Any:

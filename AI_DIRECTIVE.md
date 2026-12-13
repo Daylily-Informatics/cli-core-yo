@@ -1,96 +1,19 @@
-# AI Directive: cli-core-yo
+# Maintaining cli-core-yo 3
 
-## Operational Policy
-`cli-core-yo` v2 is a strict CLI framework layer.
-Downstream repos must implement behavior through `CliSpec`, `CommandRegistry`, plugins, and the framework output/runtime helpers.
-Do not bypass framework contracts with ad-hoc command trees, manual root parsing, or direct Typer mutation.
+Use the [public contract](SPEC.md), [integration examples](docs/integration.md) and [migration guide](docs/migration-v3.md). The library embeds in a service’s Python entry point. It does not ship a service executable.
 
-This repository is a Python library, not an operational service CLI by itself.
+## Command design
 
-## Environment Bootstrap
-From repo root, use:
+- Construct `CliSpec` and call `run(spec, argv)`. Preserve the returned integer. Send result data through the output helpers.
+- Register commands through `CommandRegistry` before it freezes. Use public grouping, ordering and replacement methods. Give every command an explicit `mutates_state` declaration.
+- Keep registration and planning free of writes. A previewable operation returns `Plan(value, preview)` and supplies a separate apply handler. Expose only approved fields.
+- Let Click parse the command. Declare forwarding on the relevant leaf. Keep authorization, server lifecycle and recovery in the service.
+- Use `service_settings` for launchers and `get_context` inside the command. Never carry invocation state across calls. Use explicit configuration, backend and certificate sources.
 
-```sh
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-```
+## Output and diagnostics
 
-## Required Downstream Pattern
-Define exactly one immutable `CliSpec` and execute through `cli_core_yo.app.run(spec, argv=None)`.
+Use `print_text` for literal paths and shell lines. Use `emit_json` for one result and `emit_jsonl` for events. Keep diagnostics on stderr. Preserve machine-readable field meanings in the service. A command’s runtime report must use its own registered prerequisite tags and guard mode.
 
-```python
-from cli_core_yo.app import run
-from cli_core_yo.spec import CliSpec, PolicySpec, XdgSpec
+## Documentation and maintenance
 
-SPEC = CliSpec(
-    prog_name="my-tool",
-    app_display_name="My Tool",
-    dist_name="my-tool",
-    root_help="My CLI.",
-    xdg=XdgSpec(app_dir_name="my-tool"),
-    policy=PolicySpec(),
-)
-
-raise SystemExit(run(SPEC))
-```
-
-If optional sections are needed:
-- `ConfigSpec`: provide exactly one location source and exactly one template source.
-- `EnvSpec`: provide `active_env_var`, `project_root_env_var`, `activate_script_name`, `deactivate_script_name`.
-- `RuntimeSpec`: declare backend and prereq policy; the framework owns runtime enforcement.
-- `InvocationContextSpec`: declare root selectors through structured option metadata.
-
-## Plugin And Registry Rules
-Register downstream commands via plugins with signature:
-`(registry: CommandRegistry, spec: CliSpec) -> None`
-
-Loading order:
-1. `spec.plugins.explicit`
-2. `spec.plugins.entry_points` in group `cli_core_yo.plugins`
-
-Root reserved names and root-owned behavior:
-- `version`
-- `info`
-- optional `config`
-- optional `env`
-- optional `runtime`
-- root-global `--json`, `--dry-run`, `--no-color`, `--debug`, `--config`, `--runtime-backend`, and `--skip-runtime-check`
-
-Command and group names must match `^[a-z][a-z0-9-]*$`.
-Every command registration must include `CommandPolicy`.
-`add_typer_app()` is out of contract.
-
-## Output And Runtime Contract
-Use `cli_core_yo.output` for user-facing output:
-- `heading`, `success`, `warning`, `error`, `action`, `detail`, `bullet`, `print_text`
-- `emit_json`, `emit_error_json`, `emit_prereq_report`
-
-Behavior guarantees:
-- JSON mode is root-global and framework-owned.
-- Dry-run mode is root-global and framework-owned.
-- Human output is suppressed automatically in JSON mode.
-- Diagnostics, debug output, and tracebacks go to stderr.
-- `NO_COLOR` disables ANSI styling.
-
-Use `cli_core_yo.runtime.get_context()` inside commands and plugins for invocation state.
-Do not manually initialize runtime outside framework startup.
-
-## Guardrails For Agents
-- Prefer framework extension points over direct Typer mutation.
-- Do not register reserved names or duplicate command paths.
-- Do not mutate frozen spec dataclasses.
-- Keep plugin imports deterministic and explicit.
-- Avoid ad-hoc ANSI/styled output outside `cli_core_yo.output`.
-- Use `cli_core_yo.conformance` for downstream pytest contract checks.
-- Do not preserve legacy JSON flags, `add_typer_app()`, or compatibility shims.
-
-## Verification Commands
-```sh
-python -m pytest tests/ -v --cov=cli_core_yo
-ruff check cli_core_yo tests
-ruff format --check cli_core_yo tests
-mypy cli_core_yo --ignore-missing-imports
-python -m build
-twine check dist/*
-```
+Keep the public specification and examples aligned with the implementation. Explain breaking changes in the migration guide. The optional validator describes registrations. It cannot establish callback behavior. Keep private consumer examples, credentials, planning notes and operational records out of public artifacts.

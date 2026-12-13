@@ -8,7 +8,7 @@ import pytest
 
 from cli_core_yo.app import create_app
 from cli_core_yo.conformance import invoke, json_output
-from cli_core_yo.spec import CliSpec, CommandPolicy, ConfigSpec, PolicySpec, XdgSpec
+from cli_core_yo.spec import CliSpec, CommandPolicy, ConfigSpec, XdgSpec
 from cli_core_yo.validation import (
     CliSurface,
     CliSyntaxValidationConfig,
@@ -37,13 +37,13 @@ def _base_spec(**kwargs: object) -> CliSpec:
         dist_name="demo",
         root_help="Demo CLI.",
         xdg=XdgSpec(app_dir_name="demo"),
-        policy=PolicySpec(),
+        version_provider=lambda: "3.0.0",
         **kwargs,
     )
 
 
 def _policy_surface() -> CommandPolicySurface:
-    return CommandPolicySurface.from_policy(CommandPolicy())
+    return normalize_cli(create_app(_base_spec())).commands[0].policy
 
 
 class TestNormalizeCli:
@@ -58,6 +58,7 @@ class TestNormalizeCli:
             "--dry-run",
             "--help",
             "--json",
+            "--jsonl",
             "--no-color",
         )
         assert surface_before.groups == ()

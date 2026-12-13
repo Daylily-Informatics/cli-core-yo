@@ -32,8 +32,8 @@ class TestResolvePaths:
         assert paths.state == tmp_path / "state" / "testapp"
         assert paths.cache == tmp_path / "cache" / "testapp"
         # Directories must be created
-        assert paths.config.is_dir()
-        assert paths.data.is_dir()
+        assert not paths.config.is_dir()
+        assert not paths.data.is_dir()
 
     def test_linux_defaults(self, tmp_path: Path, xdg_spec: XdgSpec):
         remove_keys = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]

@@ -1,4 +1,4 @@
-"""Deterministic plugin discovery and loading for cli-core-yo v2."""
+"""Deterministic plugin discovery and loading for cli-core-yo."""
 
 from __future__ import annotations
 
@@ -44,6 +44,8 @@ def _load_entry_point(
         matches = list(entry_points(group=_EP_GROUP, name=entry_point_name))
         if not matches:
             raise ImportError(f"No entry point '{entry_point_name}' in group '{_EP_GROUP}'")
+        if len(matches) != 1:
+            raise ImportError(f"Ambiguous plugin {entry_point_name!r} in {_EP_GROUP!r}")
         plugin = matches[0].load()
     except Exception as exc:  # pragma: no cover - exact import failures vary by runtime
         raise PluginLoadError(entry_point_name, str(exc)) from exc

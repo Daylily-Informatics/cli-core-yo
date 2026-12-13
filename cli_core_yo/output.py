@@ -1,36 +1,48 @@
-"""UX output primitives for v2 stdout/stderr and JSON contracts."""
+"""UX output primitives for stdout/stderr and JSON contracts."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable
 
 from rich.console import Console
 
-_console: Console | None = None
+from cli_core_yo.errors import ContextNotInitializedError, ContractViolationError
+from cli_core_yo.runtime import RuntimeContext, get_context
+
+_document: ContextVar[bool | None] = ContextVar("cli_core_yo_document", default=None)
 
 
-def _reset_console() -> None:
-    """Reset cached console state for tests."""
-    global _console
-    _console = None
-
-
-def _current_context() -> Any | None:
+@contextmanager
+def result_scope() -> Iterator[None]:
+    """Bound JSON framing to this invocation, including nested CLI calls."""
+    token = _document.set(False)
     try:
-        from cli_core_yo.runtime import get_context
+        yield
+    finally:
+        _document.reset(token)
 
+
+def document_emitted() -> bool:
+    return _document.get() is True
+
+
+def _current_context() -> RuntimeContext | None:
+    try:
         return get_context()
-    except Exception:
+    except ContextNotInitializedError:
         return None
 
 
 def _is_json_mode() -> bool:
     ctx = _current_context()
-    return bool(getattr(ctx, "json_mode", False)) if ctx is not None else False
+    return ctx is not None and (ctx.json_mode or ctx.jsonl_mode)
 
 
 def _no_color_enabled() -> bool:
@@ -64,11 +76,11 @@ def _render_console(stream: Any, renderable: Any) -> None:
 
 
 def _json_dump(data: Any) -> str:
-    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
+    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
 def _json_ready(data: Any) -> Any:
-    if isinstance(data, dict):
+    if isinstance(data, Mapping):
         return {str(key): _json_ready(value) for key, value in data.items()}
     if isinstance(data, (list, tuple)):
         return [_json_ready(value) for value in data]
@@ -78,13 +90,7 @@ def _json_ready(data: Any) -> Any:
         return str(data)
     if data is None or isinstance(data, (str, int, float, bool)):
         return data
-    if hasattr(data, "__dict__") and not isinstance(data, type):
-        return {
-            str(key): _json_ready(value)
-            for key, value in vars(data).items()
-            if not str(key).startswith("_")
-        }
-    return str(data)
+    raise TypeError(f"Provide explicit JSON fields for {type(data).__name__}.")
 
 
 def heading(title: str) -> None:
@@ -100,11 +106,11 @@ def success(msg: str) -> None:
 
 
 def warning(msg: str) -> None:
-    _render_console(sys.stderr, f"[yellow]⚠[/yellow] {msg}")
+    _write_stderr(f"Warning: {msg}\n")
 
 
 def error(msg: str) -> None:
-    _render_console(sys.stderr, f"[red]✗[/red] {msg}")
+    _write_stderr(f"Error: {msg}\n")
 
 
 def action(msg: str) -> None:
@@ -148,7 +154,28 @@ def debug(msg: str) -> None:
 
 
 def emit_json(data: Any) -> None:
-    _write_stdout(_json_dump(_json_ready(data)) + "\n")
+    """Write one result document. Streams use emit_jsonl instead."""
+    ctx = _current_context()
+    if ctx is not None and not ctx.json_mode:
+        raise ContractViolationError("emit_json requires --json.")
+    if document_emitted():
+        raise ContractViolationError("Only one result is allowed with --json. Use --jsonl for events.")
+    document = _json_dump(_json_ready(data))
+    if _document.get() is not None:
+        _document.set(True)
+    _write_stdout(document + "\n")
+
+
+def emit_jsonl(event: Mapping[str, Any]) -> None:
+    """Flush one compact object so a long-running command needs no buffering."""
+    if not get_context().jsonl_mode:
+        raise ContractViolationError("emit_jsonl requires --jsonl.")
+    if not isinstance(event, Mapping):
+        raise ContractViolationError("Each JSON Lines record must be an object.")
+    line = json.dumps(
+        _json_ready(event), sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    )
+    _write_stdout(line + "\n")
 
 
 def emit_error_json(code: str, message: str, details: Any | None = None) -> None:
@@ -159,7 +186,7 @@ def emit_error_json(code: str, message: str, details: Any | None = None) -> None
             "message": message,
         }
     }
-    emit_json(payload)
+    _write_stderr(json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 def emit_prereq_report(
@@ -175,6 +202,10 @@ def emit_prereq_report(
     )
 
     if _is_json_mode():
+        if get_context().jsonl_mode:
+            for row in results_list:
+                emit_jsonl(prereq_result_as_dict(row))
+            return
         emit_json(prereq_report_payload(results_list))
         return
 
@@ -212,6 +243,7 @@ class CliOutput:
     print_text = staticmethod(print_text)
     print_rich = staticmethod(print_rich)
     emit_json = staticmethod(emit_json)
+    emit_jsonl = staticmethod(emit_jsonl)
     emit_error_json = staticmethod(emit_error_json)
     emit_prereq_report = staticmethod(emit_prereq_report)
     debug = staticmethod(debug)

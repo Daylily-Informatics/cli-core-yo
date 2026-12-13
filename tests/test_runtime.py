@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from cli_core_yo import runtime_checks
-from cli_core_yo.errors import ContextNotInitializedError
-from cli_core_yo.runtime import RuntimeContext, _reset, get_context, initialize
+from cli_core_yo.errors import ContextNotInitializedError, ContractViolationError
+from cli_core_yo.runtime import RuntimeContext, ServiceSettings, get_context, invocation_context
 from cli_core_yo.xdg import XdgPaths
 
 
@@ -34,7 +34,6 @@ def _backend(name: str, kind: str) -> SimpleNamespace:
         name=name,
         kind=kind,
         entry_guidance=f"use {name}",
-        detect={},
         validation={},
     )
 
@@ -79,147 +78,60 @@ def _prereq(
     )
 
 
+def _context(tmp_path: Path) -> RuntimeContext:
+    return RuntimeContext(
+        spec=_spec(), settings=ServiceSettings(_paths(tmp_path), None), command_path=("demo",),
+        invocation={"mode": "demo"}, backend=None, runtime_guard_mode="off",
+        runtime_check_skipped=False, json_mode=False, jsonl_mode=False, debug=False,
+        no_color=False, dry_run=False,
+    )
+
+
 class TestRuntimeContext:
-    def teardown_method(self) -> None:
-        _reset()
+    def test_initialize_full_context(self, tmp_path: Path):
+        ctx = _context(tmp_path)
+        with invocation_context(ctx):
+            assert get_context() is ctx
+            assert get_context().invocation == {"mode": "demo"}
 
-    def test_initialize_full_context(self, tmp_path: Path) -> None:
-        ctx = initialize(
-            _spec(),
-            _paths(tmp_path),
-            config_path=tmp_path / "config.json",
-            json_mode=True,
-            debug=True,
-            no_color=True,
-            invocation={"env": "dev", "profile": "local"},
-            backend_name="conda",
-            backend_kind="conda",
-            runtime_guard_mode="advisory",
-            runtime_check_skipped=True,
-            dry_run=True,
-        )
+    def test_nested_invocation_restores_outer_context(self, tmp_path: Path):
+        outer, inner = _context(tmp_path), _context(tmp_path)
+        with invocation_context(outer):
+            with invocation_context(inner):
+                assert get_context() is inner
+            assert get_context() is outer
 
-        assert isinstance(ctx, RuntimeContext)
-        assert get_context() is ctx
-        assert ctx.config_path == tmp_path / "config.json"
-        assert ctx.json_mode is True
-        assert ctx.debug is True
-        assert ctx.no_color is True
-        assert ctx.invocation == {"env": "dev", "profile": "local"}
-        assert ctx.backend_name == "conda"
-        assert ctx.backend_kind == "conda"
-        assert ctx.runtime_guard_mode == "advisory"
-        assert ctx.runtime_check_skipped is True
-        assert ctx.dry_run is True
-
-    def test_double_initialize_raises(self, tmp_path: Path) -> None:
-        initialize(_spec(), _paths(tmp_path))
-        with pytest.raises(RuntimeError, match="already initialized"):
-            initialize(_spec(), _paths(tmp_path))
-
-    def test_get_context_before_init_raises(self) -> None:
+    def test_get_context_before_init_raises(self):
         with pytest.raises(ContextNotInitializedError):
             get_context()
 
-    def test_reset_allows_reinit(self, tmp_path: Path) -> None:
-        initialize(_spec(), _paths(tmp_path))
-        _reset()
-        ctx = initialize(_spec(), _paths(tmp_path))
-        assert get_context() is ctx
-
-
-class TestBackendDetection:
-    def test_system_detection(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(sys, "prefix", "/usr")
-        monkeypatch.setattr(sys, "base_prefix", "/usr")
-        monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
-        monkeypatch.delenv("VIRTUAL_ENV", raising=False)
-        monkeypatch.delenv("CONDA_PREFIX", raising=False)
-        assert runtime_checks.detect_backend_active("system")
-
-    def test_venv_detection(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(sys, "prefix", "/tmp/venv")
-        monkeypatch.setattr(sys, "base_prefix", "/usr")
-        monkeypatch.delenv("CONDA_PREFIX", raising=False)
-        assert runtime_checks.detect_backend_active("venv")
-
-    def test_conda_detection(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CONDA_PREFIX", "/tmp/conda")
-        assert runtime_checks.detect_backend_active("conda")
-
-    @pytest.mark.parametrize(
-        "kind, env_key",
-        [
-            ("docker", "container"),
-            ("podman", "PODMAN_CONTAINER"),
-            ("apptainer", "APPTAINER_CONTAINER"),
-        ],
-    )
-    def test_container_detection(self, kind: str, env_key: str) -> None:
-        assert runtime_checks.detect_backend_active(kind, env={env_key: "1"}) is True
-
-    def test_unknown_backend_detection_is_false(self) -> None:
-        assert runtime_checks.detect_backend_active("missing") is False
+    def test_invocation_ends(self, tmp_path: Path):
+        with invocation_context(_context(tmp_path)):
+            pass
+        with pytest.raises(ContextNotInitializedError):
+            get_context()
 
 
 class TestBackendResolution:
-    def test_supported_backends_returns_declared_backends(self) -> None:
-        backends = [_backend("system", "system")]
-        assert runtime_checks.supported_backends(_runtime_spec(backends)) == backends
-
-    def test_backend_spec_by_name_none_returns_none(self) -> None:
-        assert runtime_checks.backend_spec_by_name(_runtime_spec([]), None) is None
-
-    def test_override_takes_precedence(self) -> None:
-        spec = _runtime_spec([_backend("system", "system"), _backend("conda", "conda")])
-        resolution = runtime_checks.resolve_backend(spec, backend_override="conda")
-        assert resolution.backend_name == "conda"
-        assert resolution.backend_kind == "conda"
+    def test_override_takes_precedence(self):
+        runtime = _runtime_spec(
+            [_backend("one", "system"), _backend("two", "venv")], default_backend="one"
+        )
+        resolution = runtime_checks.resolve_backend(runtime, backend_override="two")
+        assert resolution.backend_name == "two"
         assert resolution.selected_by == "override"
 
-    def test_default_backend_is_used(self) -> None:
-        spec = _runtime_spec(
-            [_backend("system", "system"), _backend("conda", "conda")],
-            default_backend="conda",
-        )
-        resolution = runtime_checks.resolve_backend(spec)
-        assert resolution.backend_name == "conda"
-        assert resolution.selected_by == "default"
+    def test_default_backend_is_used(self):
+        runtime = _runtime_spec([_backend("one", "system")], default_backend="one")
+        assert runtime_checks.resolve_backend(runtime).backend_name == "one"
 
-    def test_unknown_override_is_unresolved(self) -> None:
-        spec = _runtime_spec([_backend("system", "system")])
-        resolution = runtime_checks.resolve_backend(spec, backend_override="missing")
-        assert resolution.selected_by == "unresolved"
-        assert resolution.detail == "Unknown backend 'missing'."
+    def test_unknown_override(self):
+        with pytest.raises(ContractViolationError):
+            runtime_checks.resolve_backend(_runtime_spec([]), backend_override="missing")
 
-    def test_no_backends_is_unresolved(self) -> None:
-        resolution = runtime_checks.resolve_backend(_runtime_spec([]))
-        assert resolution.selected_by == "unresolved"
-        assert resolution.detail == "No backends were declared."
-
-    def test_single_backend_is_used(self) -> None:
-        resolution = runtime_checks.resolve_backend(_runtime_spec([_backend("system", "system")]))
-        assert resolution.selected_by == "single"
-        assert resolution.backend_name == "system"
-
-    def test_heuristic_prefers_first_active_backend(self) -> None:
-        spec = _runtime_spec([_backend("venv", "venv"), _backend("conda", "conda")])
-        resolution = runtime_checks.resolve_backend(
-            spec,
-            env={"VIRTUAL_ENV": "/tmp/venv", "CONDA_PREFIX": "/tmp/conda"},
-        )
-        assert resolution.selected_by == "heuristic"
-        assert resolution.backend_name == "venv"
-        assert resolution.detected is True
-        assert "Multiple backends matched" in str(resolution.detail)
-
-    def test_heuristic_falls_back_when_nothing_is_detected(self) -> None:
-        spec = _runtime_spec([_backend("conda", "conda"), _backend("docker", "docker")])
-        resolution = runtime_checks.resolve_backend(spec, env={"UNUSED": "1"})
-        assert resolution.selected_by == "heuristic"
-        assert resolution.backend_name == "conda"
-        assert resolution.detected is False
-        assert "falling back to declaration order" in str(resolution.detail)
+    def test_explicit_selection_required(self):
+        with pytest.raises(ContractViolationError):
+            runtime_checks.resolve_backend(_runtime_spec([_backend("one", "system")]))
 
 
 class TestPrereqs:
@@ -353,7 +265,7 @@ class TestPrereqs:
         assert result.status == "fail"
         assert "Python import failed" in result.summary
 
-    def test_command_probe_failure_joins_stdout_and_stderr(
+    def test_command_probe_failure_reports_status(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -372,7 +284,7 @@ class TestPrereqs:
         )
 
         assert result.status == "fail"
-        assert result.detail == "out\nerr"
+        assert result.detail == "Exit status 1"
 
     def test_command_probe_exception_is_reported(
         self,
@@ -423,6 +335,4 @@ class TestPrereqs:
         assert runtime_checks._result_field({"key": "dict-key"}, "key") == "dict-key"
         assert runtime_checks._coerce_command("python -V") == ["python", "-V"]
         assert runtime_checks._coerce_command(42) == ["42"]
-        assert runtime_checks._join_probe_output("out\n", "err\n") == "out\nerr"
-        assert runtime_checks._join_probe_output("", "") is None
         assert runtime_checks._coerce_severity("not-valid") == "error"

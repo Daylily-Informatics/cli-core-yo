@@ -9,38 +9,26 @@ from types import SimpleNamespace
 import pytest
 
 from cli_core_yo import output, runtime_checks
-from cli_core_yo.runtime import _reset, initialize
-from cli_core_yo.xdg import XdgPaths
+from contextlib import ExitStack
+
+from cli_core_yo.runtime import invocation_context
 
 
 @pytest.fixture(autouse=True)
-def _reset_state() -> None:
-    output._reset_console()
-    _reset()
-    yield
-    output._reset_console()
-    _reset()
+def _output_scope():
+    global _stack
+    with ExitStack() as _stack:
+        yield
 
 
 def _init_context(
-    tmp_path: Path,
-    *,
-    json_mode: bool = False,
-    debug: bool = False,
-    no_color: bool = False,
+    tmp_path: Path, *, json_mode: bool = False, debug: bool = False, no_color: bool = False
 ) -> None:
-    initialize(
-        SimpleNamespace(name="test-spec"),
-        XdgPaths(
-            config=tmp_path / "config",
-            data=tmp_path / "data",
-            state=tmp_path / "state",
-            cache=tmp_path / "cache",
-        ),
-        json_mode=json_mode,
-        debug=debug,
-        no_color=no_color,
+    context = SimpleNamespace(
+        json_mode=json_mode, jsonl_mode=False, debug=debug, no_color=no_color,
     )
+    _stack.enter_context(invocation_context(context))
+    _stack.enter_context(output.result_scope())
 
 
 class TestHumanOutput:
@@ -127,21 +115,21 @@ class TestJsonEmitters:
     def test_emit_json_handles_paths_and_nested_objects(self, capsys, tmp_path: Path) -> None:
         payload = {
             "path": tmp_path / "config.json",
-            "nested": SimpleNamespace(value=1),
+            "nested": {"value": 1},
         }
         output.emit_json(payload)
         parsed = json.loads(capsys.readouterr().out)
         assert parsed["path"] == str(tmp_path / "config.json")
         assert parsed["nested"]["value"] == 1
 
-    def test_emit_json_handles_sets_and_string_fallbacks(self, capsys) -> None:
+    def test_emit_json_handles_sets_and_explicit_strings(self, capsys) -> None:
         class SlotOnly:
             __slots__ = ()
 
             def __str__(self) -> str:
                 return "slot-only"
 
-        output.emit_json({"tags": {"beta", "alpha"}, "value": SlotOnly()})
+        output.emit_json({"tags": {"beta", "alpha"}, "value": str(SlotOnly())})
 
         parsed = json.loads(capsys.readouterr().out)
 
@@ -150,7 +138,7 @@ class TestJsonEmitters:
 
     def test_emit_error_json(self, capsys) -> None:
         output.emit_error_json("3", "runtime failed", {"detail": "missing"})
-        parsed = json.loads(capsys.readouterr().out)
+        parsed = json.loads(capsys.readouterr().err)
         assert parsed == {
             "error": {
                 "code": "3",

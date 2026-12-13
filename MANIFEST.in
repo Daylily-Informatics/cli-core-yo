@@ -1,7 +1,12 @@
 include LICENSE
 include README.md
 include SPEC.md
+include docs/integration.md
+include docs/migration-v3.md
+include examples/word_tool.py
 recursive-include cli_core_yo py.typed
 prune .ignore
 prune tests
-
+prune docs/code_reviews
+prune docs/plans
+prune docs/specs_plans

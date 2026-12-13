@@ -1,80 +1,115 @@
-"""Runtime context initialized once per CLI invocation."""
+"""Explicit service settings and dynamically scoped CLI state."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import os
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Literal
 
-from cli_core_yo.errors import ContextNotInitializedError
-from cli_core_yo.spec import CliSpec
-from cli_core_yo.xdg import XdgPaths
+from cli_core_yo.errors import ContextNotInitializedError, ContractViolationError
+from cli_core_yo.runtime_checks import BackendResolution
+from cli_core_yo.spec import CliSpec, ConfigSpec
+from cli_core_yo.xdg import XdgPaths, resolve_paths
 
-_context: RuntimeContext | None = None
+
+@dataclass(frozen=True)
+class ConfigSelection:
+    """Retain the selected input even when its spelling is relative."""
+
+    source: Literal["argument", "environment", "absolute", "xdg"]
+    original: str
+    path: Path
+    env_var: str | None = None
+
+
+@dataclass(frozen=True)
+class ServiceSettings:
+    """Paths for CLI or server code. Constructing settings performs no writes."""
+
+    xdg_paths: XdgPaths
+    config: ConfigSelection | None
+
+
+def _select_config(spec: ConfigSpec, paths: XdgPaths, override: str | Path | None) -> ConfigSelection:
+    if override is not None:
+        raw = str(override)
+        if not raw.strip():
+            raise ContractViolationError("The config argument must name a file.")
+        return ConfigSelection("argument", raw, Path(raw).expanduser().resolve())
+    if spec.env_var is not None:
+        raw = os.environ.get(spec.env_var)
+        if not raw or not raw.strip():
+            raise ContractViolationError(f"Missing config path in {spec.env_var}.")
+        return ConfigSelection("environment", raw, Path(raw).expanduser().resolve(), spec.env_var)
+    if spec.xdg_relative_path is not None:
+        raw = spec.xdg_relative_path
+        return ConfigSelection("xdg", raw, (paths.config / raw).resolve())
+    if spec.absolute_path is None:
+        raise ContractViolationError("Missing config source.")
+    raw = str(spec.absolute_path)
+    return ConfigSelection("absolute", raw, Path(raw).expanduser().resolve())
+
+
+def service_settings(spec: CliSpec, *, config: str | Path | None = None) -> ServiceSettings:
+    """Resolve a specific service's inputs without constructing or invoking a CLI."""
+    paths = resolve_paths(spec.xdg)
+    if spec.config is None:
+        if config is not None:
+            raise ContractViolationError("This service does not declare a config source.")
+        return ServiceSettings(paths, None)
+    return ServiceSettings(paths, _select_config(spec.config, paths, config))
 
 
 @dataclass(frozen=True)
 class RuntimeContext:
-    """Immutable context available to commands during one invocation."""
+    """One command's settings, policy and explicitly selected options."""
 
     spec: CliSpec
-    xdg_paths: XdgPaths
-    config_path: Path | None = None
-    json_mode: bool = False
-    debug: bool = False
-    no_color: bool = False
-    invocation: Mapping[str, Any] = field(default_factory=dict)
-    backend_name: str | None = None
-    backend_kind: str | None = None
-    runtime_guard_mode: Literal["off", "advisory", "enforced"] = "off"
-    runtime_check_skipped: bool = False
-    dry_run: bool = False
+    settings: ServiceSettings
+    command_path: tuple[str, ...]
+    invocation: Mapping[str, Any]
+    backend: BackendResolution | None
+    runtime_guard_mode: str
+    runtime_check_skipped: bool
+    json_mode: bool
+    jsonl_mode: bool
+    debug: bool
+    no_color: bool
+    dry_run: bool
+
+    @property
+    def backend_name(self) -> str | None:
+        return self.backend.backend_name if self.backend is not None else None
+
+    @property
+    def backend_kind(self) -> str | None:
+        return self.backend.backend_kind if self.backend is not None else None
+
+    @property
+    def config_path(self) -> Path | None:
+        config = self.settings.config
+        return config.path if config is not None else None
 
 
-def initialize(
-    spec: CliSpec,
-    xdg_paths: XdgPaths,
-    config_path: Path | None = None,
-    *,
-    json_mode: bool = False,
-    debug: bool = False,
-    no_color: bool = False,
-    invocation: Mapping[str, Any] | None = None,
-    backend_name: str | None = None,
-    backend_kind: str | None = None,
-    runtime_guard_mode: Literal["off", "advisory", "enforced"] = "off",
-    runtime_check_skipped: bool = False,
-    dry_run: bool = False,
-) -> RuntimeContext:
-    """Initialize the runtime context for the current invocation."""
-    global _context
-    if _context is not None:
-        raise RuntimeError("RuntimeContext is already initialized.")
-    _context = RuntimeContext(
-        spec=spec,
-        xdg_paths=xdg_paths,
-        config_path=config_path,
-        json_mode=json_mode,
-        debug=debug,
-        no_color=no_color,
-        invocation=dict(invocation or {}),
-        backend_name=backend_name,
-        backend_kind=backend_kind,
-        runtime_guard_mode=runtime_guard_mode,
-        runtime_check_skipped=runtime_check_skipped,
-        dry_run=dry_run,
-    )
-    return _context
+_current: ContextVar[RuntimeContext | None] = ContextVar("cli_core_yo", default=None)
 
 
 def get_context() -> RuntimeContext:
-    """Return the current invocation context."""
-    if _context is None:
+    """Get the innermost invocation, or fail outside CLI dispatch."""
+    ctx = _current.get()
+    if ctx is None:
         raise ContextNotInitializedError()
-    return _context
+    return ctx
 
 
-def _reset() -> None:
-    """Reset the singleton context for tests."""
-    global _context
-    _context = None
+@contextmanager
+def invocation_context(ctx: RuntimeContext) -> Iterator[None]:
+    token = _current.set(ctx)
+    try:
+        yield
+    finally:
+        _current.reset(token)

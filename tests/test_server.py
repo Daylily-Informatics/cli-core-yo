@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import signal
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import call, patch
@@ -11,54 +10,6 @@ from unittest.mock import call, patch
 import pytest
 
 from cli_core_yo import server
-
-
-class TestReadPid:
-    def test_missing_pid_file_returns_none(self, tmp_path: Path):
-        assert server.read_pid(tmp_path / "server.pid") is None
-
-    def test_returns_pid_when_process_is_alive(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        with patch("cli_core_yo.server.os.kill") as mock_kill:
-            assert server.read_pid(pid_file) == 123
-
-        mock_kill.assert_called_once_with(123, 0)
-
-    def test_invalid_pid_file_is_removed(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("not-an-int", encoding="utf-8")
-
-        assert server.read_pid(pid_file) is None
-        assert not pid_file.exists()
-
-    def test_dead_process_pid_file_is_removed(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        with patch("cli_core_yo.server.os.kill", side_effect=ProcessLookupError):
-            assert server.read_pid(pid_file) is None
-
-        assert not pid_file.exists()
-
-    def test_permission_error_removes_pid_file(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        with patch("cli_core_yo.server.os.kill", side_effect=PermissionError):
-            assert server.read_pid(pid_file) is None
-
-        assert not pid_file.exists()
-
-
-class TestWritePid:
-    def test_creates_parent_dirs_and_writes_pid(self, tmp_path: Path):
-        pid_file = tmp_path / "run" / "server.pid"
-
-        server.write_pid(pid_file, 456)
-
-        assert pid_file.read_text(encoding="utf-8") == "456"
 
 
 class TestLogHelpers:
@@ -109,85 +60,6 @@ class TestLogHelpers:
         assert server.list_logs(tmp_path / "logs") == []
 
 
-class TestStopPid:
-    def test_returns_no_server_running_when_no_pid(self, tmp_path: Path):
-        with patch("cli_core_yo.server.read_pid", return_value=None):
-            stopped, message = server.stop_pid(tmp_path / "server.pid")
-
-        assert stopped is False
-        assert message == "No server running"
-
-    def test_stops_process_gracefully(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        def fake_kill(pid: int, sig: int) -> None:
-            if sig == signal.SIGTERM:
-                return
-            if sig == 0:
-                raise ProcessLookupError
-
-        with (
-            patch("cli_core_yo.server.read_pid", return_value=123),
-            patch("cli_core_yo.server.os.kill", side_effect=fake_kill) as mock_kill,
-            patch("cli_core_yo.server.time.monotonic", side_effect=[0.0, 0.1]),
-            patch("cli_core_yo.server.time.sleep"),
-        ):
-            stopped, message = server.stop_pid(pid_file)
-
-        assert stopped is True
-        assert message == "Server stopped (was PID 123)"
-        assert not pid_file.exists()
-        assert mock_kill.call_args_list == [call(123, signal.SIGTERM), call(123, 0)]
-
-    def test_escalates_to_sigkill_after_timeout(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        with (
-            patch("cli_core_yo.server.read_pid", return_value=123),
-            patch("cli_core_yo.server.os.kill") as mock_kill,
-            patch("cli_core_yo.server.time.monotonic", side_effect=[0.0, 0.0, 0.2]),
-            patch("cli_core_yo.server.time.sleep"),
-        ):
-            stopped, message = server.stop_pid(pid_file, grace_seconds=0.1)
-
-        assert stopped is True
-        assert message == "Server stopped (was PID 123)"
-        assert mock_kill.call_args_list == [
-            call(123, signal.SIGTERM),
-            call(123, 0),
-            call(123, signal.SIGKILL),
-        ]
-
-    def test_reports_server_not_running_when_process_missing(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        with (
-            patch("cli_core_yo.server.read_pid", return_value=123),
-            patch("cli_core_yo.server.os.kill", side_effect=ProcessLookupError),
-        ):
-            stopped, message = server.stop_pid(pid_file)
-
-        assert stopped is False
-        assert message == "Server was not running"
-        assert not pid_file.exists()
-
-    def test_reports_permission_denied(self, tmp_path: Path):
-        pid_file = tmp_path / "server.pid"
-        pid_file.write_text("123", encoding="utf-8")
-
-        with (
-            patch("cli_core_yo.server.read_pid", return_value=123),
-            patch("cli_core_yo.server.os.kill", side_effect=PermissionError),
-        ):
-            stopped, message = server.stop_pid(pid_file)
-
-        assert stopped is False
-        assert message == "Permission denied stopping PID 123"
-
-
 class TestTailFollow:
     def test_tail_follow_invokes_tail_command(self, tmp_path: Path):
         log_file = tmp_path / "server.log"
@@ -195,12 +67,13 @@ class TestTailFollow:
         with patch("cli_core_yo.server.subprocess.run") as mock_run:
             server.tail_follow(log_file, lines=25)
 
-        mock_run.assert_called_once_with(["tail", "-f", "-n", "25", str(log_file)])
+        mock_run.assert_called_once_with(["tail", "-f", "-n", "25", str(log_file)], check=True)
 
 
 class TestSourceEnvFile:
-    def test_missing_env_file_returns_false(self, tmp_path: Path):
-        assert server.source_env_file(tmp_path / ".env") is False
+    def test_missing_env_file_raises(self, tmp_path: Path):
+        with pytest.raises(FileNotFoundError):
+            server.source_env_file(tmp_path / ".env")
 
     def test_parses_simple_env_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         env_file = tmp_path / ".env"
@@ -221,7 +94,7 @@ class TestSourceEnvFile:
         for key in ("PLAIN", "DOUBLE", "SINGLE", "SPACED"):
             monkeypatch.delenv(key, raising=False)
 
-        assert server.source_env_file(env_file) is True
+        server.source_env_file(env_file)
         assert os.environ["PLAIN"] == "value"
         assert os.environ["DOUBLE"] == "quoted value"
         assert os.environ["SINGLE"] == "another value"

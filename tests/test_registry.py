@@ -1,4 +1,4 @@
-"""Tests for the v2 command registry."""
+"""Tests for the v3 command registry."""
 
 from __future__ import annotations
 
@@ -29,20 +29,20 @@ class TestCommandRegistry:
         with pytest.raises(RegistryFrozenError):
             registry.add_group("admin")
         with pytest.raises(RegistryFrozenError):
-            registry.add_command(None, "demo", _callback, policy=CommandPolicy())
+            registry.add_command(None, "demo", _callback, policy=CommandPolicy(mutates_state=False))
 
     def test_duplicate_command_path_rejected(self) -> None:
         registry = CommandRegistry()
-        registry.add_command(None, "demo", _callback, policy=CommandPolicy())
+        registry.add_command(None, "demo", _callback, policy=CommandPolicy(mutates_state=False))
         with pytest.raises(RegistryConflictError):
-            registry.add_command(None, "demo", _callback, policy=CommandPolicy())
+            registry.add_command(None, "demo", _callback, policy=CommandPolicy(mutates_state=False))
 
     def test_resolve_nested_command_path(self) -> None:
         registry = CommandRegistry()
-        policy = CommandPolicy(supports_json=True)
+        policy = CommandPolicy(mutates_state=False, supports_json=True)
         registry.add_command("admin/users", "list", _callback, policy=policy)
 
-        command = registry.resolve_command_args(["admin", "users", "list", "--json"])
+        command = registry.get_command("admin/users/list")
 
         assert command is not None
         assert command.path == ("admin", "users", "list")
@@ -50,8 +50,8 @@ class TestCommandRegistry:
 
     def test_surface_snapshots_are_deterministic(self) -> None:
         registry = CommandRegistry()
-        registry.add_command(None, "version", _callback, policy=CommandPolicy())
-        registry.add_command("admin/users", "list", _callback, policy=CommandPolicy())
+        registry.add_command(None, "version", _callback, policy=CommandPolicy(mutates_state=False))
+        registry.add_command("admin/users", "list", _callback, policy=CommandPolicy(mutates_state=False))
 
         assert registry.group_paths() == (("admin",), ("admin", "users"))
         assert [command.path for command in registry.command_registrations()] == [
@@ -62,11 +62,11 @@ class TestCommandRegistry:
     def test_invalid_name_rejected(self) -> None:
         registry = CommandRegistry()
         with pytest.raises(ValueError, match="Invalid command name"):
-            registry.add_command(None, "BadName", _callback, policy=CommandPolicy())
+            registry.add_command(None, "BadName", _callback, policy=CommandPolicy(mutates_state=False))
 
     def test_group_path_conflict_rejected(self) -> None:
         registry = CommandRegistry()
-        registry.add_command(None, "admin", _callback, policy=CommandPolicy())
+        registry.add_command(None, "admin", _callback, policy=CommandPolicy(mutates_state=False))
 
-        with pytest.raises(RegistryConflictError, match="expected group"):
-            registry.add_command("admin/users", "list", _callback, policy=CommandPolicy())
+        with pytest.raises(RegistryConflictError, match="already a command"):
+            registry.add_command("admin/users", "list", _callback, policy=CommandPolicy(mutates_state=False))
