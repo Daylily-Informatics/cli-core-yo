@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -63,7 +63,13 @@ def create_app(spec: CliSpec) -> CliApp:
             return _dispatch(spec, entry, options, invoke)
         except CliCoreYoError as exc:
             if options.get("json") or options.get("jsonl"):
-                details = {"command": " ".join(entry.path), **getattr(exc, "details", {})}
+                extra = getattr(exc, "details", None)
+                details: dict[str, Any] = {}
+                if isinstance(extra, Mapping):
+                    details.update(extra)
+                elif extra is not None:
+                    details["detail"] = extra
+                details["command"] = " ".join(entry.path)
                 output.emit_error_json(exc.error_code, str(exc), details)
             else:
                 output.error(str(exc))
