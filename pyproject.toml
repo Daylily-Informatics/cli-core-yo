@@ -34,8 +34,8 @@ dependencies = [
 ]
 
 [project.urls]
-Documentation = "https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/SPEC.md"
-Migration = "https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/migration-v3.md"
+Documentation = "https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/SPEC.md"
+Migration = "https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/docs/migration-v3.md"
 Homepage = "https://github.com/Daylily-Informatics/cli-core-yo"
 Repository = "https://github.com/Daylily-Informatics/cli-core-yo"
 Issues = "https://github.com/Daylily-Informatics/cli-core-yo/issues"

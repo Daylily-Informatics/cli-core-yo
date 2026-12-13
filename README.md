@@ -2,14 +2,14 @@
 
 Build a Python CLI with typed Typer callbacks, a public command registry and predictable process results. The registry describes each command’s inputs, policy and output modes. Click parses the selected command. Your service owns authorization, data and writes.
 
-**Upgrading from 2.x?** Read the [migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/migration-v3.md) before changing the pin. This is a breaking release.
+**Upgrading from 2.x?** Read the [migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/docs/migration-v3.md) before changing the pin. This is a breaking release.
 
 ## Install
 
 Python 3.10 or later is required. Install the library in the environment that runs your application.
 
 ```console
-python -m pip install cli-core-yo==3.0.0
+python -m pip install cli-core-yo==3.0.1
 ```
 
 ## Start with one command
@@ -118,7 +118,7 @@ Call `register_note(registry, spec)` from the plugin to expose it. `word-tool --
 
 ## Explore the complete example
 
-The [standalone example](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/examples/word_tool.py) includes an entry point, a nested forwarding command, a write and a stream. From its directory, the following commands use the installed library.
+The [standalone example](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/examples/word_tool.py) includes an entry point, a nested forwarding command, a write and a stream. From its directory, the following commands use the installed library.
 
 ```console
 $ python word_tool.py --jsonl events red kite
@@ -136,7 +136,7 @@ $ python word_tool.py --json --dry-run note draft.txt "hello"
 
 ## Reference
 
-- [Public API and command behavior](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/SPEC.md) covers configuration sources, runtime diagnostics, help order, output and exit codes.
-- [Integration examples](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/integration.md) show safe configuration display, non-CLI startup, command-specific prerequisites and optional syntax reports.
-- [Migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/docs/migration-v3.md) maps removed interfaces to replacements.
-- [MIT license](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.0/LICENSE)
+- [Public API and command behavior](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/SPEC.md) covers configuration sources, runtime diagnostics, help order, output and exit codes.
+- [Integration examples](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/docs/integration.md) show safe configuration display, non-CLI startup, command-specific prerequisites and optional syntax reports.
+- [Migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/docs/migration-v3.md) maps removed interfaces to replacements.
+- [MIT license](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.1/LICENSE)

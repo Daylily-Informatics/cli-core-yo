@@ -1,6 +1,6 @@
-# cli-core-yo 3.0.0 API and behavior
+# cli-core-yo 3.0.1 API and behavior
 
-This is the public contract for the 3.0.0 distribution. For examples see the [integration guide](docs/integration.md). For removed interfaces see [Migrating from v2](docs/migration-v3.md).
+This is the public contract for the 3.0.1 distribution. For examples see the [integration guide](docs/integration.md). For removed interfaces see [Migrating from v2](docs/migration-v3.md).
 
 ## Execution
 

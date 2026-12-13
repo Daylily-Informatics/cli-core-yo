@@ -1,6 +1,10 @@
-# Migrating from cli-core-yo 2.x to 3.0.0
+# Migrating from cli-core-yo 2.x to 3.0.1
 
-**3.0.0 is a breaking release.** Upgrade the command definitions, entry point and callers together. Applications locked to 2.1.1 or 2.2.0 remain on those versions until their dependency declarations and lockfiles change. Coordinate shared library pins first. Treat isolated command environments independently.
+**Version 3 breaks compatibility with 2.x.** Upgrade the command definitions, entry point and callers together. Applications locked to 2.1.1 or 2.2.0 remain on those versions until their dependency declarations and lockfiles change. Coordinate shared library pins first. Treat isolated command environments independently.
+
+## Updating from 3.0.0
+
+Use `cli-core-yo==3.0.1`. When a command rejects machine output and has no additional error details, the CLI now reports the command and returns usage status 2. Version 3.0.0 could fail in the error formatter and return 1. Existing v3 registrations need no change.
 
 ## 1. Port the entry point
 
