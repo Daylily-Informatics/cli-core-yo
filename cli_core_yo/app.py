@@ -100,7 +100,9 @@ def _dispatch(
     if spec.runtime is not None:
         backend = resolve_backend(spec.runtime, backend_override=options.get("runtime_backend"))
     skip = bool(options.get("skip_runtime_check"))
-    report = evaluate_policy(spec.runtime, backend, policy, skip=skip)
+    report = evaluate_policy(
+        spec.runtime, backend, policy, skip=skip, config=settings.config, command_path=entry.path
+    )
     context = RuntimeContext(
         spec=spec, settings=settings, command_path=entry.path,
         invocation=MappingProxyType(_invocation_values(spec, options)),
@@ -121,18 +123,32 @@ def _dispatch(
                 output.warning(f"{row.key}: {row.summary}")
         if report.blocked:
             return 3
-        value = invoke()
-        if entry.apply is not None:
-            if not isinstance(value, Plan):
-                raise ContractViolationError("The planner must return Plan(value, preview).")
-            if dry_run:
-                _preview(context, value)
-                return 0
-            value = entry.apply(value.value)
-        status = command_status(value)
+        try:
+            status = _invoke(entry, context, invoke)
+        except (click.exceptions.Exit, SystemExit) as exc:
+            # Only explicit successes join the normal result contract. Leave
+            # failures and SystemExit messages to the existing exit handlers.
+            code = exc.code if isinstance(exc, SystemExit) else exc.exit_code
+            if code is not None and (not isinstance(code, int) or code != 0):
+                raise
+            status = 0
         if json_mode and status == 0 and not output.document_emitted():
             raise ContractViolationError("A successful --json command must emit a document.")
         return status
+
+
+def _invoke(
+    entry: CommandRegistration, context: RuntimeContext, invoke: Callable[[], Any]
+) -> int:
+    value = invoke()
+    if entry.apply is not None:
+        if not isinstance(value, Plan):
+            raise ContractViolationError("The planner must return Plan(value, preview).")
+        if context.dry_run:
+            _preview(context, value)
+            return 0
+        value = entry.apply(value.value)
+    return command_status(value)
 
 
 def _preview(context: RuntimeContext, plan: Plan[Any]) -> None:

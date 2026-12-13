@@ -10,10 +10,19 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterable, Literal, Mapping, cast
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, cast
 
 from cli_core_yo.errors import ContractViolationError
-from cli_core_yo.spec import CommandPolicy, ExecutionBackendSpec, PrereqResult, RuntimeSpec
+from cli_core_yo.spec import (
+    CommandPolicy,
+    ExecutionBackendSpec,
+    PrereqResult,
+    ProbeContext,
+    RuntimeSpec,
+)
+
+if TYPE_CHECKING:
+    from cli_core_yo.runtime import ConfigSelection
 
 Severity = Literal["error", "warn", "info"]
 Status = Literal["pass", "warn", "fail", "skip"]
@@ -65,6 +74,8 @@ def evaluate_policy(
     policy: CommandPolicy,
     *,
     skip: bool = False,
+    config: ConfigSelection | None = None,
+    command_path: tuple[str, ...] | None = None,
 ) -> RuntimeReport:
     if runtime is None or runtime.guard_mode == "off" or policy.runtime_guard == "exempt":
         return RuntimeReport("off", False, ())
@@ -75,11 +86,17 @@ def evaluate_policy(
         raise ContractViolationError("Skipping runtime checks is disabled.")
     if mode == "off" or skip:
         return RuntimeReport(mode, skip and mode != "off", ())
-    results = evaluate_backend_validation(backend.backend_spec, cwd=Path.cwd())
-    results.extend(evaluate_prereqs(
-        runtime.prereqs, backend_name=backend.backend_name,
-        command_tags=policy.prereq_tags, cwd=Path.cwd(),
-    ))
+    probe_context = ProbeContext(config, backend, command_path) if command_path else None
+    cwd = Path.cwd()
+    results = evaluate_backend_validation(
+        backend.backend_spec, cwd=cwd, probe_context=probe_context
+    )
+    results.extend(
+        evaluate_prereqs(
+            runtime.prereqs, backend_name=backend.backend_name,
+            command_tags=policy.prereq_tags, cwd=cwd, probe_context=probe_context,
+        )
+    )
     return RuntimeReport(mode, False, tuple(results))
 
 
@@ -106,6 +123,7 @@ def prereq_applies(
 def evaluate_backend_validation(
     backend_spec: Any | None,
     *,
+    probe_context: ProbeContext | None = None,
     env: Mapping[str, str] | None = None,
     cwd: Path | None = None,
 ) -> list[PrereqResult]:
@@ -153,24 +171,29 @@ def evaluate_backend_validation(
                 failure_message=f"Backend path missing: {item}",
             )
         )
-    if getattr(validation, "command_probe", ()) or ():
+    probe = getattr(validation, "command_probe", ())
+    if probe:
         prereqs.append(
             SimpleNamespace(
                 key=f"{backend_name}:probe",
                 kind="command_probe",
-                value=tuple(getattr(validation, "command_probe", ()) or ()),
+                value=probe,
                 severity="error",
                 success_message=f"Backend probe passed for {backend_name}",
                 failure_message=f"Backend probe failed for {backend_name}",
             )
         )
 
-    return [evaluate_prereq(prereq, env=env, cwd=cwd) for prereq in prereqs]
+    return [
+        evaluate_prereq(prereq, env=env, cwd=cwd, probe_context=probe_context)
+        for prereq in prereqs
+    ]
 
 
 def evaluate_prereq(
     prereq: Any,
     *,
+    probe_context: ProbeContext | None = None,
     env: Mapping[str, str] | None = None,
     cwd: Path | None = None,
 ) -> PrereqResult:
@@ -273,6 +296,16 @@ def evaluate_prereq(
         )
 
     if kind == "command_probe":
+        if callable(value):
+            if probe_context is None:
+                raise ContractViolationError(f"Command probe {key} requires a target context.")
+            value = value(probe_context)
+            if not isinstance(value, tuple) or not value or any(
+                not isinstance(arg, str) or not arg.strip() for arg in value
+            ):
+                raise ContractViolationError(
+                    f"Command probe {key} must return a non-empty tuple of non-empty strings."
+                )
         command_argv = _coerce_command(value)
         try:
             completed = subprocess.run(
@@ -320,6 +353,7 @@ def evaluate_prereq(
 def evaluate_prereqs(
     prereqs: Iterable[Any],
     *,
+    probe_context: ProbeContext | None = None,
     backend_name: str | None = None,
     command_tags: Iterable[str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -329,7 +363,7 @@ def evaluate_prereqs(
     results: list[PrereqResult] = []
     for prereq in prereqs:
         if prereq_applies(prereq, backend_name=backend_name, command_tags=command_tags):
-            results.append(evaluate_prereq(prereq, env=env, cwd=cwd))
+            results.append(evaluate_prereq(prereq, env=env, cwd=cwd, probe_context=probe_context))
             continue
         results.append(
             _make_prereq_result(

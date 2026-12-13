@@ -82,6 +82,38 @@ Supply `runtime=RUNTIME` in the service specification. Register the service’s 
 
 No separate diagnostic invocation is required before normal dispatch.
 
+## Build a probe from the selected configuration
+
+Use a fixed tuple for a probe whose inputs are constant. If the command accepts `--config`, a callable can build the probe’s argument tuple after CLI Core has selected the file. This applies to embedded calls such as `run(spec, argv)` as well as console scripts.
+
+```python
+from cli_core_yo.errors import ContractViolationError
+from cli_core_yo.spec import PrereqSpec, ProbeContext
+
+
+def store_probe(target: ProbeContext) -> tuple[str, ...]:
+    if target.config is None:
+        raise ContractViolationError("The storage probe requires a config source.")
+    return (
+        "store-probe",
+        "--config", str(target.config.path),
+        "--backend", target.backend.backend_name,
+        "--command", " ".join(target.command_path),
+    )
+
+
+STORAGE = PrereqSpec(
+    key="storage",
+    kind="command_probe",
+    value=store_probe,
+    tags=frozenset({"storage"}),
+)
+```
+
+In this example the application supplies the read-only `store-probe` executable. Include `STORAGE` in `RuntimeSpec.prereqs` for storage commands. To check a whole backend instead, set `BackendValidationSpec(command_probe=store_probe)` on that backend.
+
+For the same config and backend, both `store storage sync` and `store runtime check --command "storage sync"` pass `("storage", "sync")` to the builder. The diagnostic never calls the sync handler. Use `target.config.original` if the service has rules about the original spelling of a path. Keep credentials out of arguments. The library passes the returned tuple directly to the subprocess and leaves the parent environment unchanged.
+
 ## Customize existing commands
 
 Use these calls inside a plugin. The replacement defines its own output modes and policy. Other plugins cannot silently overwrite it.

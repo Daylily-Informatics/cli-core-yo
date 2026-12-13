@@ -1,10 +1,13 @@
-# Migrating from cli-core-yo 2.x to 3.0.2
+# Migrating from cli-core-yo 2.x to 3.0.3
 
 **Version 3 breaks compatibility with 2.x.** Upgrade the command definitions, entry point and callers together. Applications locked to 2.1.1 or 2.2.0 remain on those versions until their dependency declarations and lockfiles change. Coordinate shared library pins first. Treat isolated command environments independently.
 
-## Updating from 3.0.0 or 3.0.1
+## Updating from earlier 3.0 releases
 
-Install `cli-core-yo==3.0.2`. Existing v3 command registrations need no changes.
+Install `cli-core-yo==3.0.3`. Existing v3 registrations and static command probes remain supported.
+
+- **From 3.0.2** — A coroutine run by a synchronous handler can call `emit_json` directly. Remove any duplicate emission in the parent. Successful `--json` exits now require a document even with `typer.Exit(0)` or `SystemExit()`. Emit the result before exiting or return a failure status when the operation failed.
+- **Config-dependent probes** — Replace argument capture from `sys.argv` with a [probe builder](integration.md#build-a-probe-from-the-selected-configuration). It receives the selected config, backend and target command during dispatch and diagnostics. Existing fixed argument tuples remain literal.
 
 - **From 3.0.0** — When a command rejects `--json` or `--jsonl` without extra error details, 3.0.0 could fail in the error formatter and return 1. Starting with 3.0.1, the CLI reports the command and returns usage status 2.
 - **From 3.0.1** — Version 3.0.2 updates the installation instructions and package links. Runtime behavior is unchanged.

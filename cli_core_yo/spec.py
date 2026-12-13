@@ -10,7 +10,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
+
+if TYPE_CHECKING:
+    from cli_core_yo.runtime import ConfigSelection
+    from cli_core_yo.runtime_checks import BackendResolution
+
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
@@ -131,13 +136,25 @@ class ConfigSpec:
 
 
 @dataclass(frozen=True)
+class ProbeContext:
+    """Resolved inputs for a probe of one target, including targeted diagnostics."""
+
+    config: ConfigSelection | None
+    backend: BackendResolution
+    command_path: tuple[str, ...]
+
+
+CommandProbe = tuple[str, ...] | Callable[[ProbeContext], tuple[str, ...]]
+
+
+@dataclass(frozen=True)
 class BackendValidationSpec:
     """Local validation hints for a backend."""
 
     env_vars: tuple[str, ...] = ()
     binaries: tuple[str, ...] = ()
     files: tuple[str, ...] = ()
-    command_probe: tuple[str, ...] = ()
+    command_probe: CommandProbe = ()
 
     def __post_init__(self) -> None:
         if not any((self.env_vars, self.binaries, self.files, self.command_probe)):
@@ -145,7 +162,8 @@ class BackendValidationSpec:
         _require_tuple_of_strs(self.env_vars, "env_vars")
         _require_tuple_of_strs(self.binaries, "binaries")
         _require_tuple_of_strs(self.files, "files")
-        _require_tuple_of_strs(self.command_probe, "command_probe")
+        if not callable(self.command_probe):
+            _require_tuple_of_strs(self.command_probe, "command_probe")
 
 
 @dataclass(frozen=True)
@@ -302,7 +320,7 @@ class PrereqSpec:
         "directory",
         "command_probe",
     ]
-    value: str | tuple[str, ...]
+    value: str | CommandProbe
     help: str = ""
     severity: Literal["error", "warn", "info"] = "error"
     applies_to_backends: frozenset[str] = field(default_factory=frozenset)
@@ -317,9 +335,10 @@ class PrereqSpec:
         if self.severity not in {"error", "warn", "info"}:
             raise ValueError("severity must be 'error', 'warn', or 'info'.")
         if self.kind == "command_probe":
-            if not isinstance(self.value, tuple) or not self.value:
-                raise ValueError("value must be a non-empty tuple for command_probe.")
-            _require_tuple_of_strs(self.value, "value")
+            if not callable(self.value):
+                if not isinstance(self.value, tuple) or not self.value:
+                    raise ValueError("value must be a non-empty tuple for command_probe.")
+                _require_tuple_of_strs(self.value, "value")
         else:
             _require_str(self.value, "value")
         if not isinstance(self.applies_to_backends, (set, frozenset)):
@@ -434,6 +453,7 @@ __all__ = [
     "BackendValidationSpec",
     "CliSpec",
     "CommandPolicy",
+    "CommandProbe",
     "ConfigSpec",
     "ContextOptionSpec",
     "EnvSpec",
@@ -444,6 +464,7 @@ __all__ = [
     "PluginSpec",
     "PrereqResult",
     "PrereqSpec",
+    "ProbeContext",
     "RuntimeSpec",
     "XdgSpec",
 ]
