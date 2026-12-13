@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, Literal
 
 from cli_core_yo.app import root_option_flags
-from cli_core_yo.registry import CommandRegistry
-from cli_core_yo.spec import NAME_RE, CliSpec, CommandPolicy
+from cli_core_yo.registry import CommandRegistration, CommandRegistry
+from cli_core_yo.spec import NAME_RE, CliSpec
 
 CommandPath = tuple[str, ...]
 CommandPathInput = str | Sequence[str]
@@ -71,6 +72,9 @@ class CommandPolicyExpectation:
 
     mutates_state: bool | None = None
     supports_json: bool | None = None
+    supports_jsonl: bool | None = None
+    forward_args: bool | None = None
+    prereq_tags: tuple[str, ...] | None = None
     supports_dry_run: bool | None = None
     runtime_guard: Literal["required", "exempt", "advisory"] | None = None
     interactive: bool | None = None
@@ -80,6 +84,8 @@ class CommandPolicyExpectation:
         for field_name in (
             "mutates_state",
             "supports_json",
+            "supports_jsonl",
+            "forward_args",
             "supports_dry_run",
             "interactive",
             "long_running",
@@ -87,6 +93,12 @@ class CommandPolicyExpectation:
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, bool):
                 raise ValueError(f"{field_name} must be a bool or None.")
+        if self.prereq_tags is not None:
+            if isinstance(self.prereq_tags, str) or any(
+                not isinstance(tag, str) or not tag for tag in self.prereq_tags
+            ):
+                raise ValueError("prereq_tags must contain nonempty strings.")
+            object.__setattr__(self, "prereq_tags", tuple(sorted(set(self.prereq_tags))))
         if self.runtime_guard is not None and self.runtime_guard not in _ALLOWED_RUNTIME_GUARDS:
             raise ValueError("runtime_guard must be 'required', 'exempt', 'advisory', or None.")
 
@@ -173,7 +185,7 @@ class CliSyntaxValidationConfig:
             if not isinstance(expectation, CommandPolicyExpectation):
                 raise ValueError("policy_expectations values must be CommandPolicyExpectation.")
             normalized_expectations[normalized_path] = expectation
-        object.__setattr__(self, "policy_expectations", normalized_expectations)
+        object.__setattr__(self, "policy_expectations", MappingProxyType(normalized_expectations))
         if not isinstance(self.allowlisted_findings, tuple):
             raise ValueError("allowlisted_findings must be a tuple.")
         if any(not isinstance(entry, FindingAllowance) for entry in self.allowlisted_findings):
@@ -188,6 +200,8 @@ class CommandPolicySurface:
 
     mutates_state: bool
     supports_json: bool
+    supports_jsonl: bool
+    forward_args: bool
     supports_dry_run: bool
     runtime_guard: str
     interactive: bool
@@ -195,11 +209,14 @@ class CommandPolicySurface:
     prereq_tags: tuple[str, ...]
 
     @classmethod
-    def from_policy(cls, policy: CommandPolicy) -> "CommandPolicySurface":
+    def from_registration(cls, entry: CommandRegistration) -> "CommandPolicySurface":
+        policy = entry.policy
         return cls(
             mutates_state=policy.mutates_state,
             supports_json=policy.supports_json,
-            supports_dry_run=policy.supports_dry_run,
+            supports_dry_run=entry.supports_dry_run,
+            supports_jsonl=policy.supports_jsonl,
+            forward_args=policy.forward_args,
             runtime_guard=policy.runtime_guard,
             interactive=policy.interactive,
             long_running=policy.long_running,
@@ -210,6 +227,8 @@ class CommandPolicySurface:
         return {
             "mutates_state": self.mutates_state,
             "supports_json": self.supports_json,
+            "supports_jsonl": self.supports_jsonl,
+            "forward_args": self.forward_args,
             "supports_dry_run": self.supports_dry_run,
             "runtime_guard": self.runtime_guard,
             "interactive": self.interactive,
@@ -253,8 +272,8 @@ class ValidationFinding:
     message: str
     path: CommandPath | None = None
     root_flag: str | None = None
-    expected: bool | str | None = None
-    actual: bool | str | None = None
+    expected: bool | str | tuple[str, ...] | None = None
+    actual: bool | str | tuple[str, ...] | None = None
     allowed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -289,6 +308,14 @@ class ValidationReport:
 
         return 0 if self.mode == "warn" or self.is_valid else 1
 
+    def format_text(self) -> str:
+        """Report the same allowances and findings as the structured output."""
+        rows = [f"{self.mode} · {len(self.findings)} finding(s) · exit {self.exit_code}"]
+        for finding in self.findings:
+            label = "allowed" if finding.allowed else self.mode
+            rows.append(f"[{label}] {finding.code}: {finding.message}")
+        return "\n".join(rows)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
@@ -302,12 +329,12 @@ class ValidationReport:
 def normalize_cli(app: Any) -> CliSurface:
     """Return a deterministic surface snapshot for a core-created Typer app."""
 
-    registry = getattr(app, "_cli_core_yo_registry", None)
-    spec = getattr(app, "_cli_core_yo_spec", None)
+    registry = getattr(app, "registry", None)
+    spec = getattr(app, "spec", None)
     if not isinstance(registry, CommandRegistry) or not isinstance(spec, CliSpec):
         raise TypeError("app must be created by cli_core_yo.app.create_app().")
     commands = tuple(
-        CommandSurface(path=command.path, policy=CommandPolicySurface.from_policy(command.policy))
+        CommandSurface(path=command.path, policy=CommandPolicySurface.from_registration(command))
         for command in registry.command_registrations()
     )
     return CliSurface(
@@ -442,6 +469,12 @@ def validate_surface(surface: CliSurface, config: CliSyntaxValidationConfig) -> 
         path = _normalize_path(configured_path, "policy_expectations")
         registered_command = command_by_path.get(path)
         if registered_command is None:
+            if path not in config.required_commands:
+                findings.append(ValidationFinding(
+                    code="missing_command",
+                    path=path,
+                    message=f"Policy target {_path_display(path)!r} is missing.",
+                ))
             continue
         findings.extend(_policy_findings(registered_command, expected_policy))
 
@@ -463,6 +496,9 @@ def _policy_findings(
         "runtime_guard",
         "interactive",
         "long_running",
+        "supports_jsonl",
+        "forward_args",
+        "prereq_tags",
     ):
         expected = getattr(expected_policy, field_name)
         if expected is None:

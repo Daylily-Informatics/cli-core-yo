@@ -9,19 +9,16 @@ import pytest
 
 from cli_core_yo.spec import (
     NAME_RE,
-    BackendDetectSpec,
     BackendValidationSpec,
     CliSpec,
     CommandPolicy,
     ConfigSpec,
     ContextOptionSpec,
-    DeploySpec,
     EnvSpec,
     ExecutionBackendSpec,
     InvocationContextSpec,
     OutputSpec,
     PluginSpec,
-    PolicySpec,
     PrereqResult,
     PrereqSpec,
     RuntimeSpec,
@@ -84,23 +81,22 @@ class TestConfigSpec:
         assert spec.template_bytes is None
 
     def test_location_both_null_raises(self) -> None:
-        with pytest.raises(ValueError, match="Exactly one of xdg_relative_path or absolute_path"):
+        with pytest.raises(ValueError, match="exactly one config source"):
             ConfigSpec(template_bytes=b"{}")
 
     def test_location_both_set_raises(self) -> None:
-        with pytest.raises(ValueError, match="Exactly one of xdg_relative_path or absolute_path"):
+        with pytest.raises(ValueError, match="exactly one config source"):
             ConfigSpec(
                 xdg_relative_path="config.json",
                 absolute_path="/tmp/config.json",
                 template_bytes=b"{}",
             )
 
-    def test_template_both_null_raises(self) -> None:
-        with pytest.raises(ValueError, match="Exactly one"):
-            ConfigSpec(xdg_relative_path="config.json")
+    def test_template_is_optional(self) -> None:
+        assert ConfigSpec(xdg_relative_path="config.json").template_bytes is None
 
     def test_template_both_set_raises(self) -> None:
-        with pytest.raises(ValueError, match="Exactly one"):
+        with pytest.raises(ValueError, match="Choose one template source"):
             ConfigSpec(
                 xdg_relative_path="config.json",
                 template_bytes=b"{}",
@@ -142,22 +138,6 @@ class TestConfigSpec:
 
 
 class TestBackendSpecs:
-    def test_detect_spec(self) -> None:
-        spec = BackendDetectSpec(env_vars=("CONDA_PREFIX",))
-        assert spec.env_vars == ("CONDA_PREFIX",)
-
-    def test_detect_spec_requires_hint(self) -> None:
-        with pytest.raises(ValueError, match="requires at least one detection hint"):
-            BackendDetectSpec()
-
-    def test_detect_spec_requires_tuples_of_unique_non_empty_strings(self) -> None:
-        with pytest.raises(ValueError, match="must be a tuple of strings"):
-            BackendDetectSpec(env_vars=["CONDA_PREFIX"])  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="entries must be non-empty strings"):
-            BackendDetectSpec(env_vars=("CONDA_PREFIX", ""))
-        with pytest.raises(ValueError, match="entries must be unique"):
-            BackendDetectSpec(env_vars=("CONDA_PREFIX", "CONDA_PREFIX"))
-
     def test_validation_spec(self) -> None:
         spec = BackendValidationSpec(command_probe=("python", "--version"))
         assert spec.command_probe == ("python", "--version")
@@ -177,7 +157,6 @@ class TestExecutionBackendSpec:
             name="conda",
             kind="conda",
             entry_guidance="Run `conda activate <env>` first.",
-            detect=BackendDetectSpec(env_vars=("CONDA_PREFIX",)),
             validation=BackendValidationSpec(command_probe=("conda", "--version")),
         )
         assert spec.name == "conda"
@@ -189,7 +168,6 @@ class TestExecutionBackendSpec:
                 name="unknown",
                 kind="unknown",  # type: ignore[arg-type]
                 entry_guidance="Use it.",
-                detect=BackendDetectSpec(env_vars=("X",)),
                 validation=BackendValidationSpec(env_vars=("X",)),
             )
 
@@ -199,19 +177,10 @@ class TestExecutionBackendSpec:
                 name="   ",
                 kind="system",
                 entry_guidance="Use it.",
-                detect=BackendDetectSpec(env_vars=("X",)),
                 validation=BackendValidationSpec(env_vars=("X",)),
             )
 
-    def test_requires_backend_detect_and_validation_instances(self) -> None:
-        with pytest.raises(ValueError, match="detect must be a BackendDetectSpec instance"):
-            ExecutionBackendSpec(  # type: ignore[arg-type]
-                name="system",
-                kind="system",
-                entry_guidance="Use it.",
-                detect="bad",
-                validation=BackendValidationSpec(env_vars=("PATH",)),
-            )
+    def test_requires_backend_validation(self) -> None:
         with pytest.raises(
             ValueError, match="validation must be a BackendValidationSpec instance"
         ):
@@ -219,7 +188,6 @@ class TestExecutionBackendSpec:
                 name="system",
                 kind="system",
                 entry_guidance="Use it.",
-                detect=BackendDetectSpec(env_vars=("PATH",)),
                 validation="bad",
             )
 
@@ -228,7 +196,6 @@ class TestExecutionBackendSpec:
             name="system",
             kind="system",
             entry_guidance="Use it.",
-            detect=BackendDetectSpec(env_vars=("PATH",)),
             validation=BackendValidationSpec(env_vars=("PATH",)),
         )
         with pytest.raises(FrozenInstanceError):
@@ -245,7 +212,7 @@ class TestEnvSpec:
         )
         assert spec.active_env_var == "MY_ACTIVE"
         assert spec.deactivate_script_name == "deactivate.sh"
-        assert spec.status_fields == []
+        assert spec.status_fields == ()
         assert spec.allow_reset is True
         assert spec.preferred_backend is None
 
@@ -259,14 +226,14 @@ class TestEnvSpec:
         )
         assert spec.preferred_backend == "conda"
 
-    def test_status_fields_must_be_a_list_of_non_empty_strings(self) -> None:
-        with pytest.raises(ValueError, match="status_fields must be a list of strings"):
+    def test_status_fields_must_be_a_sequence_of_non_empty_strings(self) -> None:
+        with pytest.raises(ValueError, match="status_fields must be a sequence"):
             EnvSpec(  # type: ignore[arg-type]
                 active_env_var="MY_ACTIVE",
                 project_root_env_var="MY_ROOT",
                 activate_script_name="activate.sh",
                 deactivate_script_name="deactivate.sh",
-                status_fields=("state",),
+                status_fields="state",
             )
         with pytest.raises(ValueError, match="status_fields entries must be non-empty strings"):
             EnvSpec(
@@ -278,23 +245,12 @@ class TestEnvSpec:
             )
 
 
-class TestPolicySpec:
-    def test_default_profile(self) -> None:
-        spec = PolicySpec()
-        assert spec.profile == "platform-v2"
-
-
 class TestOutputSpec:
     def test_defaults(self) -> None:
         spec = OutputSpec()
         assert spec.support_json is True
         assert spec.support_no_color_flag is True
-        assert spec.log_stream == "stderr"
-        assert spec.human_stream == "stdout"
-
-    def test_invalid_stream_rejected(self) -> None:
-        with pytest.raises(ValueError, match="human_stream must be"):
-            OutputSpec(log_stream="stderr", human_stream="bogus")  # type: ignore[arg-type]
+        assert spec.support_jsonl is True
 
 
 class TestRuntimeSpec:
@@ -303,22 +259,20 @@ class TestRuntimeSpec:
             name="system",
             kind="system",
             entry_guidance="Use the system interpreter.",
-            detect=BackendDetectSpec(binaries=("python",)),
             validation=BackendValidationSpec(command_probe=("python", "--version")),
         )
         spec = RuntimeSpec(supported_backends=[backend])
-        assert spec.supported_backends == [backend]
+        assert spec.supported_backends == (backend,)
         assert spec.default_backend is None
         assert spec.guard_mode == "enforced"
         assert spec.allow_skip_check is False
-        assert spec.prereqs == []
+        assert spec.prereqs == ()
 
     def test_invalid_guard_mode_rejected(self) -> None:
         backend = ExecutionBackendSpec(
             name="system",
             kind="system",
             entry_guidance="Use the system interpreter.",
-            detect=BackendDetectSpec(binaries=("python",)),
             validation=BackendValidationSpec(command_probe=("python", "--version")),
         )
         with pytest.raises(ValueError, match="guard_mode must be"):
@@ -329,13 +283,12 @@ class TestRuntimeSpec:
             name="system",
             kind="system",
             entry_guidance="Use the system interpreter.",
-            detect=BackendDetectSpec(binaries=("python",)),
             validation=BackendValidationSpec(command_probe=("python", "--version")),
         )
-        with pytest.raises(ValueError, match="supported_backends must be a list"):
-            RuntimeSpec(supported_backends=(backend,))  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="prereqs must be a list"):
-            RuntimeSpec(supported_backends=[backend], prereqs=tuple())  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="supported_backends must be a sequence"):
+            RuntimeSpec(supported_backends="bad")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="prereqs must be a sequence"):
+            RuntimeSpec(supported_backends=[backend], prereqs="bad")  # type: ignore[arg-type]
         with pytest.raises(
             ValueError, match="supported_backends entries must be ExecutionBackendSpec"
         ):
@@ -347,7 +300,7 @@ class TestRuntimeSpec:
 class TestInvocationContextSpec:
     def test_defaults(self) -> None:
         spec = InvocationContextSpec()
-        assert spec.options == []
+        assert spec.options == ()
 
     def test_with_option(self) -> None:
         option = ContextOptionSpec(
@@ -359,11 +312,11 @@ class TestInvocationContextSpec:
             help="Target environment.",
         )
         spec = InvocationContextSpec(options=[option])
-        assert spec.options == [option]
+        assert spec.options == (option,)
 
-    def test_options_must_be_a_list_of_context_options(self) -> None:
-        with pytest.raises(ValueError, match="options must be a list"):
-            InvocationContextSpec(options=("bad",))  # type: ignore[arg-type]
+    def test_options_must_be_a_sequence_of_context_options(self) -> None:
+        with pytest.raises(ValueError, match="options must be a sequence"):
+            InvocationContextSpec(options="bad")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="options entries must be ContextOptionSpec"):
             InvocationContextSpec(options=["bad"])  # type: ignore[list-item]
 
@@ -446,22 +399,6 @@ class TestContextOptionSpec:
         spec = ContextOptionSpec(name="env", option_flags=("--env",), value_type="str")
         with pytest.raises(FrozenInstanceError):
             spec.name = "other"  # type: ignore[misc]
-
-
-class TestDeploySpec:
-    def test_defaults(self) -> None:
-        spec = DeploySpec(capabilities={"plan"})
-        assert spec.capabilities == {"plan"}
-        assert spec.require_confirmation_for_apply is True
-        assert spec.emit_plan_json is True
-
-    def test_invalid_capability_rejected(self) -> None:
-        with pytest.raises(ValueError, match="unsupported entry"):
-            DeploySpec(capabilities={"destroy"})  # type: ignore[arg-type]
-
-    def test_capabilities_must_be_a_set(self) -> None:
-        with pytest.raises(ValueError, match="capabilities must be a set"):
-            DeploySpec(capabilities=["plan"])  # type: ignore[arg-type]
 
 
 class TestPrereqSpec:
@@ -547,27 +484,32 @@ class TestPrereqResult:
 
 class TestCommandPolicy:
     def test_defaults(self) -> None:
-        policy = CommandPolicy()
+        policy = CommandPolicy(mutates_state=False)
         assert policy.mutates_state is False
         assert policy.supports_json is False
-        assert policy.supports_dry_run is False
+        assert policy.supports_jsonl is False
         assert policy.runtime_guard == "required"
         assert policy.prereq_tags == set()
 
     def test_supports_dry_run_requires_mutation(self) -> None:
-        with pytest.raises(ValueError, match="supports_dry_run=True is only valid"):
-            CommandPolicy(supports_dry_run=True)
+        from cli_core_yo.registry import CommandRegistry
+
+        with pytest.raises(ValueError, match="requires a mutating command"):
+            CommandRegistry().add_command(
+                None, "read", lambda: None, apply=lambda value: None,
+                policy=CommandPolicy(mutates_state=False),
+            )
 
     def test_invalid_runtime_guard_and_prereq_tags_are_rejected(self) -> None:
         with pytest.raises(ValueError, match="runtime_guard must be"):
-            CommandPolicy(runtime_guard="off")  # type: ignore[arg-type]
+            CommandPolicy(mutates_state=False, runtime_guard="off")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="prereq_tags must be a set"):
-            CommandPolicy(prereq_tags=["runtime"])  # type: ignore[arg-type]
+            CommandPolicy(mutates_state=False, prereq_tags=["runtime"])  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="prereq_tags entries must be non-empty strings"):
-            CommandPolicy(prereq_tags={""})
+            CommandPolicy(mutates_state=False, prereq_tags={""})
 
     def test_frozen(self) -> None:
-        policy = CommandPolicy(mutates_state=True, supports_dry_run=True)
+        policy = CommandPolicy(mutates_state=True)
         with pytest.raises(FrozenInstanceError):
             policy.mutates_state = False  # type: ignore[misc]
 
@@ -575,11 +517,11 @@ class TestCommandPolicy:
 class TestPluginSpec:
     def test_defaults(self) -> None:
         spec = PluginSpec()
-        assert spec.explicit == []
-        assert spec.entry_points == []
+        assert spec.explicit == ()
+        assert spec.entry_points == ()
 
     def test_rejects_invalid_plugin_lists(self) -> None:
-        with pytest.raises(ValueError, match="must be lists of strings"):
+        with pytest.raises(ValueError, match="must be a sequence"):
             PluginSpec(explicit="pkg.register")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="explicit entries must be non-empty strings"):
             PluginSpec(explicit=[""])
@@ -593,7 +535,6 @@ class TestCliSpec:
             name="system",
             kind="system",
             entry_guidance="Use the system interpreter.",
-            detect=BackendDetectSpec(binaries=("python",)),
             validation=BackendValidationSpec(command_probe=("python", "--version")),
         )
 
@@ -604,18 +545,15 @@ class TestCliSpec:
             dist_name="my-app",
             root_help="My application.",
             xdg=XdgSpec(app_dir_name="myapp"),
-            policy=PolicySpec(),
         )
         assert spec.prog_name == "myapp"
-        assert spec.policy == PolicySpec()
         assert spec.config is None
         assert spec.env is None
         assert spec.runtime is None
         assert spec.context is None
         assert spec.output is None
         assert spec.plugins == PluginSpec()
-        assert spec.info_hooks == []
-        assert spec.deploy is None
+        assert spec.info_hooks == ()
 
     def test_with_optional_sections(self) -> None:
         backend = self._backend()
@@ -625,7 +563,6 @@ class TestCliSpec:
             dist_name="my-app",
             root_help="My application.",
             xdg=XdgSpec(app_dir_name="myapp"),
-            policy=PolicySpec(),
             config=ConfigSpec(xdg_relative_path="config.json", template_bytes=b"{}"),
             env=EnvSpec(
                 active_env_var="A",
@@ -653,23 +590,11 @@ class TestCliSpec:
             output=OutputSpec(),
             plugins=PluginSpec(explicit=["pkg.register"]),
             info_hooks=[lambda: [("Extra", "Value")]],
-            deploy=DeploySpec(capabilities={"plan"}),
         )
         assert spec.runtime is not None
-        assert spec.runtime.supported_backends == [backend]
+        assert spec.runtime.supported_backends == (backend,)
         assert spec.context is not None
         assert spec.output == OutputSpec()
-        assert spec.deploy == DeploySpec(capabilities={"plan"})
-
-    def test_requires_policy(self) -> None:
-        with pytest.raises(TypeError):
-            CliSpec(  # type: ignore[call-arg]
-                prog_name="myapp",
-                app_display_name="My App",
-                dist_name="my-app",
-                root_help="Help.",
-                xdg=XdgSpec(app_dir_name="myapp"),
-            )
 
     def test_validates_optional_section_types(self) -> None:
         base = dict(
@@ -678,7 +603,6 @@ class TestCliSpec:
             dist_name="my-app",
             root_help="Help.",
             xdg=XdgSpec(app_dir_name="myapp"),
-            policy=PolicySpec(),
         )
 
         with pytest.raises(ValueError, match="config must be a ConfigSpec instance"):
@@ -693,12 +617,12 @@ class TestCliSpec:
             CliSpec(**base, output="bad")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="plugins must be a PluginSpec instance"):
             CliSpec(**base, plugins="bad")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="info_hooks must be a list of callables"):
+        with pytest.raises(ValueError, match="info_hooks must be a sequence"):
             CliSpec(**base, info_hooks="bad")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="info_hooks entries must be callable"):
             CliSpec(**base, info_hooks=["bad"])  # type: ignore[list-item]
-        with pytest.raises(ValueError, match="deploy must be a DeploySpec instance"):
-            CliSpec(**base, deploy="bad")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="version_provider must be callable"):
+            CliSpec(**base, version_provider="bad")  # type: ignore[arg-type]
 
     def test_frozen(self) -> None:
         spec = CliSpec(
@@ -707,7 +631,6 @@ class TestCliSpec:
             dist_name="my-app",
             root_help="Help.",
             xdg=XdgSpec(app_dir_name="myapp"),
-            policy=PolicySpec(),
         )
         with pytest.raises(FrozenInstanceError):
             spec.prog_name = "other"  # type: ignore[misc]

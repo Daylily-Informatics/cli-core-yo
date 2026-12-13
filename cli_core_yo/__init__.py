@@ -1,10 +1,13 @@
-"""cli-core-yo: Reusable CLI kernel for unified command-line interfaces."""
+"""Public package identity and output helpers."""
 
-try:
-    from cli_core_yo._version import __version__
-except ImportError:
-    __version__ = "0.0.0.dev0"
+from importlib.metadata import version
 
 from cli_core_yo.output import ccyo_out
 
 __all__ = ["__version__", "ccyo_out"]
+
+
+def __getattr__(name: str) -> str:
+    if name == "__version__":
+        return version("cli-core-yo")
+    raise AttributeError(name)

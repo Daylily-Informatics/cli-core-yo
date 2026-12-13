@@ -1,4 +1,4 @@
-"""Pytest-friendly conformance helpers for downstream v2 CLIs.
+"""Pytest-friendly conformance helpers for downstream CLIs.
 
 These helpers are intentionally small and composable so downstream repos can
 assert the framework contract without reimplementing Click/Typer boilerplate.
@@ -6,7 +6,6 @@ assert the framework contract without reimplementing Click/Typer boilerplate.
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 from typing import Any, Mapping, Sequence
@@ -17,10 +16,8 @@ from typer.testing import CliRunner
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def build_runner(*, mix_stderr: bool = False) -> CliRunner:
-    """Return a Click runner configured for conformance assertions."""
-    if "mix_stderr" in inspect.signature(CliRunner).parameters:
-        return CliRunner(mix_stderr=mix_stderr)  # type: ignore[call-arg]
+def build_runner() -> CliRunner:
+    """Click 8.3 captures the two streams separately."""
     return CliRunner()
 
 
@@ -31,11 +28,10 @@ def invoke(
     input: str | bytes | None = None,
     env: Mapping[str, str] | None = None,
     prog_name: str | None = None,
-    mix_stderr: bool = False,
 ) -> Result:
     """Invoke a CLI app and return the Click result object."""
 
-    runner = build_runner(mix_stderr=mix_stderr)
+    runner = build_runner()
     return runner.invoke(
         app,
         list(argv),
@@ -46,29 +42,20 @@ def invoke(
 
 
 def stdout_text(result: Result) -> str:
-    """Return captured stdout text, falling back to Click's combined output."""
-
-    stdout = getattr(result, "stdout", None)
-    if isinstance(stdout, str):
-        return stdout
-    output = getattr(result, "output", None)
-    return output if isinstance(output, str) else ""
+    return result.stdout
 
 
 def stderr_text(result: Result) -> str:
-    """Return captured stderr text when the runner separates streams."""
-
-    stderr = getattr(result, "stderr", None)
-    return stderr or ""
+    return result.stderr
 
 
 def combined_output(result: Result) -> str:
-    """Return all captured output as a single string."""
+    return result.output
 
-    output = getattr(result, "output", None)
-    if isinstance(output, str):
-        return output
-    return stdout_text(result) + stderr_text(result)
+
+def jsonl_output(result: Result) -> list[dict[str, Any]]:
+    """Decode the separate records of a completed JSON Lines invocation."""
+    return [json.loads(line) for line in result.stdout.splitlines()]
 
 
 def json_output(result: Result) -> Any:

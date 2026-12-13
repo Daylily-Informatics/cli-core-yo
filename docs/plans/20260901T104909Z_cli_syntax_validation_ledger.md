@@ -1,5 +1,7 @@
 # CLI syntax validation 2.2.0 control ledger
 
+> Historical record for release 2.2.0. For v3, use the [current public contract](../../SPEC.md).
+
 ## Control Ledger
 
 Controlling plan: GitHub issue `#10`, "Add config-driven CLI syntax validator for downstream drift detection," plus the user direction in this task.
