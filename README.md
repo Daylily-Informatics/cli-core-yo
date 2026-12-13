@@ -2,14 +2,14 @@
 
 Build a Python CLI with typed Typer callbacks, a public command registry and predictable process results. The registry describes each command’s inputs, policy and output modes. Click parses the selected command. Your service owns authorization, data and writes.
 
-**Upgrading from 2.x?** Version 3 changes the command registration and execution APIs. Read the [migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/docs/migration-v3.md) before changing the pin.
+**Upgrading from 2.x?** Version 3 changes the command registration and execution APIs. Read the [migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/docs/migration-v3.md) before changing the pin.
 
 ## Install
 
 Python 3.10 or later is required. Install the library in the environment that runs your application.
 
 ```console
-python -m pip install cli-core-yo==3.0.2
+python -m pip install cli-core-yo==3.0.3
 ```
 
 ## Start with one command
@@ -84,6 +84,8 @@ Put root flags before the command. Only use modes the command registers. Passing
 | One result | `supports_json=True` | `--json` selects one document from `emit_json`. |
 | Continuous consumer | `supports_jsonl=True` | `--jsonl` selects one compact object per line from `emit_jsonl`. |
 
+A successful `--json` command must emit exactly one document, including when it exits through `typer.Exit(0)` or `SystemExit(0)`. A synchronous callback may use `asyncio.run()` and emit its result inside the coroutine. Tasks in that invocation share the same one-document limit.
+
 Warnings and diagnostics go to stderr. If a stream fails after writing records, consume the complete records and use the exit status to determine the outcome.
 
 ## A previewable write
@@ -118,7 +120,7 @@ Call `register_note(registry, spec)` from the plugin to expose it. `word-tool --
 
 ## Explore the complete example
 
-The [standalone example](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/examples/word_tool.py) includes an entry point, a nested forwarding command, a write and a stream. From its directory, the following commands use the installed library.
+The [standalone example](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/examples/word_tool.py) includes an entry point, a nested forwarding command, a write and a stream. From its directory, the following commands use the installed library.
 
 ```console
 $ python word_tool.py --jsonl events red kite
@@ -136,7 +138,7 @@ $ python word_tool.py --json --dry-run note draft.txt "hello"
 
 ## Reference
 
-- [Public API and command behavior](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/SPEC.md) covers configuration sources, runtime diagnostics, help order, output and exit codes.
-- [Integration examples](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/docs/integration.md) show safe configuration display, non-CLI startup, command-specific prerequisites and optional syntax reports.
-- [Migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/docs/migration-v3.md) maps removed interfaces to replacements.
-- [MIT license](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/LICENSE)
+- [Public API and command behavior](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/SPEC.md) covers configuration sources, runtime diagnostics, help order, output and exit codes.
+- [Integration examples](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/docs/integration.md) show safe configuration display, non-CLI startup, command-specific prerequisites and optional syntax reports.
+- [Migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/docs/migration-v3.md) maps removed interfaces to replacements.
+- [MIT license](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/LICENSE)

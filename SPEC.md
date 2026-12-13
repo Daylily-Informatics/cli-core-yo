@@ -1,6 +1,6 @@
-# cli-core-yo 3.0.2 API and behavior
+# cli-core-yo 3.0.3 API and behavior
 
-This is the public contract for the 3.0.2 distribution. For examples see the [integration guide](docs/integration.md). For removed interfaces see [Migrating from v2](docs/migration-v3.md).
+This is the public contract for the 3.0.3 distribution. For examples see the [integration guide](docs/integration.md). For removed interfaces see [Migrating from v2](docs/migration-v3.md).
 
 ## Execution
 
@@ -32,6 +32,7 @@ flowchart TD
 | `SystemExit` with a message | 1 and the message on stderr |
 | Unexpected exception | 1 with a diagnostic |
 | Invalid arguments, unsupported mode or invalid return type | 2 |
+| Successful `--json` exit without a result or a second call to `emit_json` | 2 |
 | Enforced runtime prerequisite blocks execution | 3 |
 | Keyboard interruption | 130 |
 
@@ -116,6 +117,16 @@ Resolving paths does not read the selected file or create directories. An applic
 
 A `PrereqSpec` describes an environment variable, executable, Python import, file, directory or command probe. Use `applies_to_backends` to restrict backend names. A tagged prerequisite applies when at least one tag matches `CommandPolicy.prereq_tags`. Untagged prerequisites apply across commands subject to backend restrictions. Non-applicable checks are reported as skipped. Severity `error` can block in enforced mode. Advisory findings remain visible.
 
+Both `BackendValidationSpec.command_probe` and `PrereqSpec(kind="command_probe", value=...)` accept a fixed argument tuple or a callable taking one frozen `cli_core_yo.spec.ProbeContext`. The callable returns a nonempty tuple of nonempty strings for direct execution. An invalid return is a contract error (status 2). The probe process reports success or failure through its exit code.
+
+| Probe input | Meaning |
+| --- | --- |
+| `config` | The same `ConfigSelection` used by the command, or `None` when the service has no config declaration. |
+| `backend` | The selected `BackendResolution`, including its name, kind and how it was selected. |
+| `command_path` | Tuple of names for the target leaf, including its parent groups. |
+
+The callable runs only for an applicable probe. Dispatch, `runtime check` and `runtime explain` supply the target’s inputs. Use the argument to the callable for this information. Probes run before the command handler and receive no raw application arguments. See [the probe example](docs/integration.md#build-a-probe-from-the-selected-configuration).
+
 | Request | Result |
 | --- | --- |
 | `runtime status` | Environment and service guard mode. No claim about eligibility of any command. |
@@ -125,6 +136,8 @@ A `PrereqSpec` describes an environment variable, executable, Python import, fil
 A `required` leaf uses the service guard mode. An `advisory` leaf reports problems without blocking. An `exempt` leaf has its guard off. Diagnostic commands never call the target callback, planner or writer. A skipped or exempt result describes how policy was applied. It does not establish that an operation would succeed.
 
 ## Output and inspection
+
+The one-document rule applies to normal returns, `typer.Exit(0)`, `SystemExit(0)` and a bare `SystemExit()`. Nonzero exits keep their status even when there is no document. A synchronous handler can emit from a coroutine it runs with `asyncio.run()`. Child tasks that inherit the current context share one result. Finish those tasks before returning. Nested CLI invocations have independent result scopes and restore the caller’s scope on exit. The caller owns redirection of nested stdout.
 
 Use `cli_core_yo.output.print_text` for unwrapped text, `print_rich` for styled output, `emit_json` for a single document and `emit_jsonl` for compact event objects. No automatic serialization of arbitrary object attributes occurs. Use explicit fields. JSON supports primitive values, mappings, sequences, paths and sortable sets. Avoid nonfinite numbers. Human output helpers suppress stdout in machine modes. Diagnostics use stderr. Services that write directly to stdout own those writes.
 

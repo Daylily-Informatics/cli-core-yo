@@ -2,25 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
 import types
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import click
 import pytest
+import typer
 from typer.testing import CliRunner
 
 import cli_core_yo.app as app_module
 from cli_core_yo import output
 from cli_core_yo.app import create_app, run
+from cli_core_yo.config import _resolve_template
 from cli_core_yo.errors import ContractViolationError, SpecValidationError
-from cli_core_yo.registry import CommandRegistry
+from cli_core_yo.registry import CommandRegistry, Plan
 from cli_core_yo.runtime import get_context, service_settings
 from cli_core_yo.runtime_checks import evaluate_policy, resolve_backend
-from cli_core_yo.config import _resolve_template
 from cli_core_yo.spec import (
     BackendValidationSpec,
     CliSpec,
@@ -32,6 +36,7 @@ from cli_core_yo.spec import (
     InvocationContextSpec,
     PluginSpec,
     PrereqSpec,
+    ProbeContext,
     RuntimeSpec,
     XdgSpec,
 )
@@ -220,7 +225,172 @@ class TestRootContract:
         assert payload["dry_run"] is False
 
 
+def _result_spec(monkeypatch, callback, *, apply=None, **kwargs):
+    def register(registry, spec):
+        registry.add_command(
+            None, "result", callback, apply=apply,
+            policy=CommandPolicy(
+                mutates_state=apply is not None, supports_json=True, supports_jsonl=True,
+                prereq_tags=frozenset({"storage"}),
+            ),
+        )
+
+    plugin = _register_module(monkeypatch, "tests_result_plugin", register)
+    return _base_spec(plugins=PluginSpec(explicit=(plugin,)), **kwargs)
+
+
+class TestJsonResult:
+    def test_task_result_survives_asyncio_run(self, monkeypatch, capsys):
+        async def work():
+            output.emit_json({"count": 3})
+
+        spec = _result_spec(monkeypatch, lambda: asyncio.run(work()))
+        assert run(spec, ["--json", "result"]) == 0
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {"count": 3}
+        assert captured.err == ""
+
+    def test_sibling_tasks_cannot_both_emit(self, monkeypatch, capsys):
+        async def emit(number):
+            output.emit_json({"number": number})
+
+        async def work():
+            await asyncio.gather(emit(1), emit(2))
+
+        spec = _result_spec(monkeypatch, lambda: asyncio.run(work()))
+        assert run(spec, ["--json", "result"]) == 2
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["number"] in (1, 2)
+        assert "Only one result" in json.loads(captured.err)["error"]["message"]
+
+    def test_nested_result_does_not_satisfy_outer_command(self, monkeypatch, capsys):
+        def nested():
+            with redirect_stdout(StringIO()):
+                return run(_base_spec(), ["--json", "version"])
+
+        spec = _result_spec(monkeypatch, nested)
+        assert run(spec, ["--json", "result"]) == 2
+        assert "must emit a document" in json.loads(capsys.readouterr().err)["error"]["message"]
+
+    @pytest.mark.parametrize("exit_type", [typer.Exit, SystemExit])
+    @pytest.mark.parametrize("emit", [False, True])
+    def test_explicit_success_requires_one_document(self, monkeypatch, capsys, exit_type, emit):
+        def finish():
+            if emit:
+                output.emit_json({"ok": True})
+            raise exit_type(0)
+
+        spec = _result_spec(monkeypatch, finish)
+        assert run(spec, ["--json", "result"]) == (0 if emit else 2)
+        captured = capsys.readouterr()
+        if emit:
+            assert json.loads(captured.out) == {"ok": True}
+            assert captured.err == ""
+        else:
+            assert captured.out == ""
+            assert json.loads(captured.err)["error"]["code"] == "contract_violation"
+
+    def test_explicit_success_in_apply_and_preview(self, monkeypatch, capsys):
+        def finish(value):
+            raise SystemExit()
+
+        spec = _result_spec(monkeypatch, lambda: Plan(7, {"count": 7}), apply=finish)
+        assert run(spec, ["--json", "--dry-run", "result"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"count": 7}
+        assert run(spec, ["--json", "result"]) == 2
+        assert "must emit a document" in json.loads(capsys.readouterr().err)["error"]["message"]
+
+    @pytest.mark.parametrize("exc", [typer.Exit(7), SystemExit(7)])
+    def test_explicit_failure_preserves_status(self, monkeypatch, exc):
+        def finish():
+            raise exc
+
+        assert run(_result_spec(monkeypatch, finish), ["--json", "result"]) == 7
+
+    @pytest.mark.parametrize("flags", [[], ["--jsonl"]])
+    def test_other_modes_allow_empty_success(self, monkeypatch, flags):
+        def finish():
+            raise typer.Exit()
+
+        assert run(_result_spec(monkeypatch, finish), [*flags, "result"]) == 0
+
+
 class TestRuntimeContract:
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["result"],
+            ["runtime", "check", "--command", "result"],
+            ["runtime", "explain", "--command", "result"],
+        ],
+    )
+    def test_probes_receive_explicit_selection_and_target(self, monkeypatch, tmp_path, args):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("DEMO_CONFIG", "environment.json")
+        monkeypatch.setattr(sys, "argv", ["outer", "--config", "outer.json"])
+        contexts = []
+        commands = []
+        executed = []
+
+        def probe(ctx: ProbeContext) -> tuple[str, ...]:
+            assert ctx.config is not None
+            contexts.append(ctx)
+            return ("demo-probe", "--config", str(ctx.config.path), *ctx.command_path)
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        def unused(ctx):
+            pytest.fail("Filtered probe was evaluated")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        backend = ExecutionBackendSpec(
+            "local", "system", "Use local Python.", BackendValidationSpec(command_probe=probe)
+        )
+        runtime = RuntimeSpec(
+            supported_backends=(backend,),
+            prereqs=(
+                PrereqSpec("storage", "command_probe", probe, tags={"storage"}),
+                PrereqSpec("other", "command_probe", unused, tags={"other"}),
+            ),
+        )
+        spec = _result_spec(
+            monkeypatch, lambda: executed.append(get_context().settings.config),
+            config=ConfigSpec(env_var="DEMO_CONFIG"), runtime=runtime,
+        )
+        options = ["--runtime-backend", "local", "--config", "my settings.json"]
+        assert run(spec, [*options, *args]) == 0
+        selected = service_settings(spec, config="my settings.json").config
+        assert selected is not None
+        assert commands == [["demo-probe", "--config", str(selected.path), "result"]] * 2
+        assert contexts[0] is contexts[1]
+        assert contexts[0].config == selected
+        assert contexts[0].backend.backend_spec is backend
+        assert contexts[0].backend.selected_by == "override"
+        assert executed == ([selected] if args == ["result"] else [])
+
+    @pytest.mark.parametrize("bad_argv", [(), "demo --config", ("demo", "")])
+    def test_invalid_probe_argv_stops_dispatch(self, monkeypatch, capsys, bad_argv):
+        runtime = RuntimeSpec(
+            supported_backends=_system_runtime().supported_backends, default_backend="system",
+            prereqs=(PrereqSpec("check", "command_probe", lambda ctx: bad_argv),),
+        )
+        spec = _result_spec(monkeypatch, lambda: pytest.fail("Unexpected dispatch"), runtime=runtime)
+        assert run(spec, ["--json", "result"]) == 2
+        assert "Command probe check" in json.loads(capsys.readouterr().err)["error"]["message"]
+
+    def test_skipped_probe_does_not_build_argv(self, monkeypatch):
+        def probe(ctx):
+            pytest.fail("Skipped probe was evaluated")
+
+        runtime = RuntimeSpec(
+            supported_backends=_system_runtime().supported_backends, default_backend="system",
+            allow_skip_check=True, prereqs=(PrereqSpec("check", "command_probe", probe),),
+        )
+        spec = _result_spec(monkeypatch, lambda: 0, runtime=runtime)
+        assert run(spec, ["--skip-runtime-check", "result"]) == 0
+
     def test_runtime_required_failure_returns_exit_3_json(
         self,
         monkeypatch: pytest.MonkeyPatch,

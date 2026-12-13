@@ -198,7 +198,8 @@ def _register_runtime_group(registry: CommandRegistry, runtime: RuntimeSpec) -> 
             raise ContractViolationError("No backend selected.")
         options = ctx.find_root().obj
         report = evaluate_policy(
-            runtime, backend, target.policy, skip=bool(options.get("skip_runtime_check"))
+            runtime, backend, target.policy, skip=bool(options.get("skip_runtime_check")),
+            config=invocation.settings.config, command_path=target.path,
         )
         payload: dict[str, Any] = {
             "command": " ".join(target.path),

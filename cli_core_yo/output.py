@@ -9,6 +9,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from threading import Lock
 from typing import Any, Iterable
 
 from rich.console import Console
@@ -16,21 +17,31 @@ from rich.console import Console
 from cli_core_yo.errors import ContextNotInitializedError, ContractViolationError
 from cli_core_yo.runtime import RuntimeContext, get_context
 
-_document: ContextVar[bool | None] = ContextVar("cli_core_yo_document", default=None)
+
+class _Result:
+    """Copied task contexts share one result, nested invocations get their own."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.emitted = False
+
+
+_result: ContextVar[_Result | None] = ContextVar("cli_core_yo_result", default=None)
 
 
 @contextmanager
 def result_scope() -> Iterator[None]:
     """Bound JSON framing to this invocation, including nested CLI calls."""
-    token = _document.set(False)
+    token = _result.set(_Result())
     try:
         yield
     finally:
-        _document.reset(token)
+        _result.reset(token)
 
 
 def document_emitted() -> bool:
-    return _document.get() is True
+    result = _result.get()
+    return result is not None and result.emitted
 
 
 def _current_context() -> RuntimeContext | None:
@@ -158,12 +169,18 @@ def emit_json(data: Any) -> None:
     ctx = _current_context()
     if ctx is not None and not ctx.json_mode:
         raise ContractViolationError("emit_json requires --json.")
-    if document_emitted():
-        raise ContractViolationError("Only one result is allowed with --json. Use --jsonl for events.")
-    document = _json_dump(_json_ready(data))
-    if _document.get() is not None:
-        _document.set(True)
-    _write_stdout(document + "\n")
+    document = _json_dump(_json_ready(data)) + "\n"
+    result = _result.get()
+    if result is None:
+        _write_stdout(document)
+        return
+    with result.lock:
+        if result.emitted:
+            raise ContractViolationError(
+                "Only one result is allowed with --json. Use --jsonl for events."
+            )
+        _write_stdout(document)
+        result.emitted = True
 
 
 def emit_jsonl(event: Mapping[str, Any]) -> None:
