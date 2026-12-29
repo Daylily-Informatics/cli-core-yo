@@ -4,6 +4,8 @@ Build a Python CLI with typed Typer callbacks, a public command registry and pre
 
 **Upgrading from 2.x?** Version 3 changes the command registration and execution APIs. Read the [migration guide](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/docs/migration-v3.md) before changing the pin.
 
+See [How a service command produces a result](docs/dayhoff-guide.md) to follow one command through policy selection, preview, execution and the caller’s response.
+
 ## Install
 
 Python 3.10 or later is required. Install the library in the environment that runs your application.
@@ -76,7 +78,7 @@ Both invocations return status zero. Returning `3` from the callback would make 
 
 ## Pick an output contract
 
-Put root flags before the command. Only use modes the command registers. Passing both output flags or requesting an unsupported mode returns `2` before the handler runs.
+Put root flags before the command. Passing both output flags or requesting an unsupported mode returns `2` before the handler runs. A missing or duplicate JSON document can also produce status `2` after the handler starts. Callers of mutating commands need the service’s receipt to distinguish those cases.
 
 | Caller | Registration | Output |
 | --- | --- | --- |
