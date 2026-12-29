@@ -18,7 +18,7 @@ For the [note command](../README.md#a-previewable-write), the registration suppl
 
 | Invocation | What runs | What the caller receives |
 | --- | --- | --- |
-| `word-tool --json --dry-run note draft.txt "hello"` | The planner creates a `Plan`. The framework displays its `preview` mapping. | Operation and path. The note text stays in the private value. |
+| `word-tool --dry-run note draft.txt "hello"` | The planner creates a `Plan`. The framework displays its `preview` mapping. | Operation and path. The note text stays in the private value. |
 | `word-tool note draft.txt "hello"` | The planner runs, then `apply` receives the private `value`. | The handler prints the path after creating the file. |
 | `word-tool --dry-run count "hello"` | The selected command has no `apply` handler. Dispatch rejects the mode before calling the handler. | Status 2 with a diagnostic. |
 
