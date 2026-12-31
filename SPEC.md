@@ -38,6 +38,8 @@ flowchart TD
 
 A Boolean is an invalid callback result. Send data through output helpers. A planner returns a `Plan`, never a process status. A service that catches an error and returns success has already discarded the failure.
 
+An application handler may return its own integer code. For example, status 3 can come from the framework’s runtime policy or an application callback. Interpret the diagnostic and the service’s result alongside the code. See [How a service command produces a result](docs/dayhoff-guide.md) for the differences between preview, execution and result handling.
+
 ## Application specification
 
 Use the frozen types in `cli_core_yo.spec`. Supply `prog_name`, `app_display_name`, `dist_name`, `root_help` and `xdg=XdgSpec(app_dir_name=...)`. Program and command names start with a lowercase letter and contain lowercase letters, digits and hyphens. Choose a single directory name for XDG paths.
